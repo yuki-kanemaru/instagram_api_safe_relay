@@ -17,7 +17,7 @@ Relay本体は `/path/to/instagram_api_safe_relay`。このPCは `browser.type: 
 
 起動ラッパーが無い環境では `python '<skill-dir>/scripts/story_from_url.py' ...` を直接実行する。`instagram` MCPはRelayリポジトリ内の `skills/instagram-story-from-url/scripts/` のコピーを使うため、スクリプトを変更する場合はリポジトリ側を編集してビルド・再起動する。
 
-別環境では `INSTAGRAM_RELAY_REPOSITORY` にRelayのルートを指定する。リポジトリ内の配布版は親ディレクトリから検出でき、未指定・未検出時の旧既定値は `C:\Users\example\Documents\Program\instagram_api_safe_relay`。Python、yt-dlp、ffmpeg、ffprobe、Node.jsが必要。yt-dlpは実行に使うPythonへ `python -m pip install -U "yt-dlp[default,curl-cffi]"` で導入する。
+別環境では `INSTAGRAM_RELAY_REPOSITORY` にRelayのルートを指定する。リポジトリ内の配布版は親ディレクトリから検出でき、未指定・未検出時の既定値はホーム配下の `Documents/Program/instagram_api_safe_relay`。Python、yt-dlp、ffmpeg、ffprobe、Node.jsが必要。yt-dlpは実行に使うPythonへ `python -m pip install -U "yt-dlp[default,curl-cffi]"` で導入する。
 
 `settings.json` の `stories.enabled` を有効にし、`work/story-smoke` を素材許可ディレクトリに含める。Bearerは環境変数またはRelayのGit管理外 `.env` から読む。`.env`、`settings.json`、`private_sessions/`、専用ブラウザープロファイル、投稿・ハイライト台帳、実行環境を保持し、認証情報を出力・Git・SkillのDrive同期へ含めない。
 
@@ -45,6 +45,7 @@ MCPは子プロセスの標準エラーを捨てるため、原因がメッセ�
 2. サンドボックスやファイル権限でRelayの `work/story-smoke` へ書き込めないと、`.lock` 作成で失敗する。MCPの子プロセスも同じ制約を受けることがある。
 3. 権限を疑う前に、同じ操作ID・同じ引数でCLIを直接実行して標準エラーを見る。新しい操作IDは作らない。MCPは子プロセスの標準エラーを操作フォルダの `.stderr.log` に残し、失敗メッセージには最後の1行だけを付ける（URLのクエリは伏字）。
 4. CLIでプレビューまで通ったら、その後の `instagram_publish_operation` は同じ台帳・同じプレビューを読むのでMCPから公開してよい。逆にMCPでプレビュー済みなら、CLIから同じ操作IDで続行できる。
+
 
 ## 起動・診断
 
