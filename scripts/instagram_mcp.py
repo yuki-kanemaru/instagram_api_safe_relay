@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 import json
 import math
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -147,26 +148,61 @@ def _command(data, operation_id, preview=False, highlight_only=False):
     return args
 
 
+def _failure_hint(text):
+    """子プロセスの標準エラーから、応答へ出してよい最後の1行だけを取り出す。"""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if not lines:
+        return None
+    line = lines[-1]
+    line = re.sub(r"(?i)bearer\s+\S+", "Bearer <redacted>", line)
+    line = re.sub(r"(https?://[^\s?]+)\?\S*", r"\1?…", line)
+    line = line.replace(str(REPOSITORY), "<Relay>")
+    if len(line) > 300:
+        line = line[:300] + "…"
+    return line
+
+
 async def _run(args, operation_id):
     await asyncio.to_thread(_ensure_relay)
-    process = await asyncio.create_subprocess_exec(
-        *args, cwd=REPOSITORY, env=dict(os.environ, PYTHONUTF8="1"),
-        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
-        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-    )
+    # 標準エラーはパイプで受けると閉塞しやすいので、操作フォルダのログへ書かせる。
+    log = _operation_path(operation_id) / ".stderr.log"
     try:
-        await asyncio.wait_for(process.wait(), timeout=540)
-    except (TimeoutError, asyncio.CancelledError):
-        # 途中の公開結果は不明のまま。同じ台帳・冪等キーでのみ再開する。
-        if process.returncode is None:
-            process.terminate()
-            await process.wait()
-        raise ToolError(f"処理を中断しました。新しいIDを作らず操作ID {operation_id} の状態を確認してください") from None
+        log.parent.mkdir(parents=True, exist_ok=True)
+        offset = log.stat().st_size if log.exists() else 0
+        stream = log.open("ab")
+    except OSError:
+        stream = open(os.devnull, "ab")
+        offset = 0
+    with stream as stderr:
+        process = await asyncio.create_subprocess_exec(
+            *args, cwd=REPOSITORY, env=dict(os.environ, PYTHONUTF8="1"),
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=stderr,
+            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+        )
+        try:
+            await asyncio.wait_for(process.wait(), timeout=540)
+        except (TimeoutError, asyncio.CancelledError):
+            # 途中の公開結果は不明のまま。同じ台帳・冪等キーでのみ再開する。
+            if process.returncode is None:
+                process.terminate()
+                await process.wait()
+            raise ToolError(f"処理を中断しました。新しいIDを作らず操作ID {operation_id} の状態を確認してください") from None
     file = _operation_path(operation_id) / "operation.json"
     result = _summary(operation_id) if file.is_file() else {"operationId": operation_id}
     result["commandSucceeded"] = process.returncode == 0
     if process.returncode:
-        result["message"] = "処理を完了できませんでした。保存状態を確認し、結果不明を再投稿しないでください"
+        hint = None
+        try:
+            with log.open("rb") as handle:
+                handle.seek(offset)
+                hint = _failure_hint(handle.read(64 * 1024).decode("utf-8", "replace"))
+        except OSError:
+            hint = None
+        result["message"] = (
+            f"処理を完了できませんでした（{hint}）。保存状態を確認し、結果不明を再投稿しないでください"
+            if hint
+            else "処理を完了できませんでした。保存状態を確認し、結果不明を再投稿しないでください"
+        )
     return result
 
 

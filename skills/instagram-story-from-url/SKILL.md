@@ -15,6 +15,8 @@ description: YouTube・TikTok動画の投稿と、Instagram投稿URLの元投稿
 
 Relay本体は `/path/to/instagram_api_safe_relay`。このPCは `browser.type: "http"` で設定済み。通常運用でブラウザーを起動しない。投稿先は保存した選択を一覧・プレビューで確認し、固定のアカウントだと決めつけない。
 
+起動ラッパーが無い環境では `python '<skill-dir>/scripts/story_from_url.py' ...` を直接実行する。`instagram` MCPはRelayリポジトリ内の `skills/instagram-story-from-url/scripts/` のコピーを使うため、スクリプトを変更する場合はリポジトリ側を編集してビルド・再起動する。
+
 別環境では `INSTAGRAM_RELAY_REPOSITORY` にRelayのルートを指定する。リポジトリ内の配布版は親ディレクトリから検出でき、未指定・未検出時の旧既定値は `C:\Users\example\Documents\Program\instagram_api_safe_relay`。Python、yt-dlp、ffmpeg、ffprobe、Node.jsが必要。yt-dlpは実行に使うPythonへ `python -m pip install -U "yt-dlp[default,curl-cffi]"` で導入する。
 
 `settings.json` の `stories.enabled` を有効にし、`work/story-smoke` を素材許可ディレクトリに含める。Bearerは環境変数またはRelayのGit管理外 `.env` から読む。`.env`、`settings.json`、`private_sessions/`、専用ブラウザープロファイル、投稿・ハイライト台帳、実行環境を保持し、認証情報を出力・Git・SkillのDrive同期へ含めない。
@@ -22,6 +24,27 @@ Relay本体は `/path/to/instagram_api_safe_relay`。このPCは `browser.type: 
 ## ブラウザーなしのHTTPモード
 
 ユーザーが内部APIの直接利用を許可した環境では、Relayの `profiles[].browser` を `{"type":"http","sessionFile":"../../private_sessions/account1.json"}` に設定できる。HTTPモードでもこのSkillの引数・台帳・プレビュー・親しい友達・コメント・ハイライトの扱いは共通。Chromiumを起動せず、固定のHTTP通信だけで処理する。設定・専用ブラウザーからの移行・手動再ログインはRelayの `docs/http-mode.md` に従う。認証ファイルはローカルのGit管理外へ権限600で保存し、SkillのDrive同期対象へ入れない。ログイン・2FA・challengeは手動で行い、自動再ログイン・書き込み要求の再送はしない。
+
+## MCP経由での実行
+
+`instagram` MCPのツールを利用できる場合は、URL投稿にMCPを優先する。利用できない場合は、このSkillのローカルCLIを使う。同じ依頼を両方から新規操作として送らない。
+
+最初に `instagram_status` と `instagram_accounts` で接続・選択中の投稿先を確認する。アカウントの呼称、コメント、横動画の変換、切り出し、公開範囲はこのSkillの規則を使う。MCPでもブラウザーを起動せず、既存HTTP Relayとローカル認証を再利用する。
+
+`instagram_preview_url` の初回からURL、`audience`、`comment`、`clip_start` / `clip_end`、指定されたハイライトを渡す。これは素材準備とプレビューだけで公開しない。明示的な投稿依頼がある場合は、返された `operationId`、`preview.account.id`、`preview.audience` を、それぞれ `instagram_publish_operation` の `operation_id`、`expected_account_id`、`expected_audience` に渡す。プレビュー期限は10分で、期限切れは同じ操作ID・同じ引数でプレビューを更新する。
+
+処理中・成功済み・結果不明は `instagram_operation_status` で照会し、新IDで再投稿しない。`commandSucceeded` だけで成功と判断せず、`result.state: published` と投稿先・公開範囲・メディアIDを照合する。ハイライトは `highlightResult.state` で別に確認する。`instagram_resume_highlight` は初回から登録先を指定した動画の同じ登録だけを再開し、`unknown` を再送しない。公開後の追加コメントPOSTは呼ばない。
+
+MCPの依存関係と接続設定はRelay側の `docs/mcp.md` を参照する。MCPのコード・仮想環境・認証ファイル・Codex設定はSkillのDrive同期に含めない。
+
+### MCPが「処理を完了できませんでした」だけを返したとき
+
+MCPは子プロセスの標準エラーを捨てるため、原因がメッセージに出ない。次の順で切り分ける。
+
+1. 操作フォルダ `work/story-smoke/<操作ID>/` を見る。`operation.json` だけで `original.mp4` / `video.mp4` が無ければ、素材準備より前（ファイル権限・Relay接続・yt-dlp）で止まっている。
+2. サンドボックスやファイル権限でRelayの `work/story-smoke` へ書き込めないと、`.lock` 作成で失敗する。MCPの子プロセスも同じ制約を受けることがある。
+3. 権限を疑う前に、同じ操作ID・同じ引数でCLIを直接実行して標準エラーを見る。新しい操作IDは作らない。MCPは子プロセスの標準エラーを操作フォルダの `.stderr.log` に残し、失敗メッセージには最後の1行だけを付ける（URLのクエリは伏字）。
+4. CLIでプレビューまで通ったら、その後の `instagram_publish_operation` は同じ台帳・同じプレビューを読むのでMCPから公開してよい。逆にMCPでプレビュー済みなら、CLIから同じ操作IDで続行できる。
 
 ## 起動・診断
 
@@ -57,7 +80,7 @@ python '<skill-dir>/scripts/story_from_url.py' --check --start-relay --profile a
 
 ## Instagram投稿のカード共有
 
-Instagramの `/p/<shortcode>/` または `/reel/<shortcode>/` URLをストーリーへ共有する場合は、`scripts/share_instagram_post.py` を使う。YouTube/TikTok用スクリプトへ渡さない。このPCでは起動ラッパーへ `--share-post` を最初の引数として追加する。
+Instagramの `/p/<shortcode>/` または `/reel/<shortcode>/` URLをストーリーへ共有する場合は、`scripts/share_instagram_post.py` を使う。YouTube/TikTok用スクリプトへ渡さない。このPCでは起動ラッパーへ `--share-post` を最初の引数として追加する。 ラッパーが無い環境では `python '<skill-dir>/scripts/share_instagram_post.py' '<URL>' --audience all --operation '<UUID>' --preview-only` のように直接実行する。
 
 ```bash
 /path/to/instagram-story --share-post 'https://www.instagram.com/p/<shortcode>/' --audience all --operation '<UUID>' --preview-only
@@ -102,6 +125,8 @@ python '<skill-dir>/scripts/story_from_url.py' 'https://vt.tiktok.com/ZSb5JR1mx/
 
 同日にスマホ成功例と現在版Androidアプリ449.0.0.52.84の投稿処理を比較し、投稿時の本人コメントは `comment_as_caption` と `use_comment_as_caption_type` を使うことを確認した。修正後は親しい友達の写真で本人コメントの厳密な読み戻しに成功し、ユーザーのスマホでも表示を確認した。同じ文面付きの60秒動画も親しい友達へ公開し、専用一覧と自分のストーリー一覧の本人コメントID・本文・メディアIDの一致を確認した。既存idol内にも同じ動画IDを確認したが、既存一覧全体の一致を確認できなかったため、ハイライト登録台帳は `unknown` のまま保持し、再追加しない。2026-11-11に、YouTube動画の2:50〜最後（43秒）を通常公開・投稿時コメント付きでMusicハイライトへ登録し、トレイ読み取りで対象IDの追加と既存60件の維持を自分で確認した。同日にWeb edit_reelのPOST遮断を発見し、モバイルAPI移行とunknown時の自己確認・試行キーによる1回再試行（旧ジョブは`retryOf`で保持）を実装した。投稿直後（1〜2分後）の登録は失敗し、投稿から十数分後の再試行は成功したため、動画公開直後のハイライト登録は時間を置いて再試行する。同日に、YouTube取得が単一MP4（360p）を選んで画質が粗くなっていたのを、高さ1080以下のH.264映像+AAC音声の分割配信を優先する形式選択へ修正し、43秒の縦変換素材が約4.7Mbpsになったことを確認した。
 
+2026-11-20に、TikTokの縦動画（15.8秒）を親しい友達へ公開し、投稿時コメントの読み戻しと既存ハイライトへの登録を確認した。`highlightJob` が `unknown` でも、`GET /v1/highlights/:id/stories` のトレイ照会で対象IDを確認できれば完了として扱う。CLIでプレビューした後、同じ操作IDのままMCPの `instagram_publish_operation` で公開できることも確認した。
+
 以下はInstagramへ公開しないローカルテスト。1本目は操作の再開・アカウント選択・コメント引数の同義性・旧操作の停止・ハイライト対象照合、2本目は実際のffmpegによる縦変換・原本保持・60秒境界を確認する。
 
 ```bash
@@ -113,6 +138,8 @@ python '<skill-dir>/scripts/test_share_instagram_post.py'
 ## ハイライト登録
 
 ユーザーが登録先を指定した場合は、投稿コマンドに`--highlight 'idol'`を追加する。名前は既存ハイライトへの完全一致で、同名が複数ある場合は`--highlight-id '<数値ID>'`を使用する。新規ハイライト作成、名前・カバーの変更、元ストーリーの再投稿は行わない。
+
+ユーザーの呼称がカタカナ・英字などの表記違いで、既存ハイライトの対応先が一意に決まる場合は、その既存タイトルへ読み替えてよい。候補が複数ある場合や対応するハイライトが無い場合は、新規作成せず確認する。
 
 すでに公開した操作へ後から追加する場合は、元のURL・公開範囲・プロファイル・文面・操作IDを使い、`--highlight-only --highlight 'idol'`を指定する。受理済みストーリーの状態を照会し、公開済みの同じメディアだけを登録する。未公開操作に`--highlight-only`を指定しても投稿しない。`--download-only`・`--preview-only`ではハイライト登録も行わない。
 
