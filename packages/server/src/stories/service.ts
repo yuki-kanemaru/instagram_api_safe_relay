@@ -519,7 +519,14 @@ export class StoryService {
 							? await publisher.publish(account, record.job.audience, caption, feedPost)
 							: await publisher.publish(account, record.job.audience, caption);
 						if (!/^\d+$/.test(mediaId)) throw new StoryError("PUBLICATION_UNKNOWN", "公開結果を確認できません");
-						await update({ state: "published", mediaId });
+						const captionComment = publisher.captionComment?.() ?? null;
+						await update({
+							state: "published",
+							mediaId,
+							...(captionComment
+								? { captionComment: { ...captionComment, verifiedAt: new Date().toISOString() } }
+								: {}),
+						});
 					} finally {
 						clearTimeout(timer);
 						controller.abort();

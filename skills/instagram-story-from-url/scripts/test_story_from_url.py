@@ -98,6 +98,22 @@ class StoryTests(unittest.TestCase):
                 api.assert_not_called()
                 ready.assert_not_called()
 
+    def test_resume_inherits_caption_when_comment_omitted(self):
+        self.data.update(job=JOB)
+        self.args.caption = ""
+        with patch.object(story, "api", return_value={"data": {
+                "state": "published", "audience": "close_friends", "mediaId": "123"}}) as api:
+            self.run_story()
+            api.assert_called_once_with("story-jobs/" + JOB, "account1", "same-key")
+        saved = json.loads((self.directory / "operation.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["caption"], "文面🌸\n2行目")
+
+    def test_mismatch_message_names_the_changed_field(self):
+        self.args.audience = "all"
+        with patch.object(story, "api"):
+            with self.assertRaisesRegex(RuntimeError, "audience"):
+                self.run_story()
+
     def test_changed_clip_never_contacts_relay(self):
         self.data['clip'] = {'start': 0.0, 'end': 60.0}
         self.args.clip_start, self.args.clip_end = 0.0, 30.0

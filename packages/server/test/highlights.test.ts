@@ -81,7 +81,9 @@ const fixture = async (mode: "added" | "present" | "before-failure" | "after-fai
 	services.push(service);
 	const request = { storyJobId: story.id };
 	const finish = async (id: string) => {
-		await vi.waitFor(() => expect(["completed", "failed", "unknown"]).toContain(service.get("one", id).state));
+		await vi.waitFor(async () => {
+			expect(["completed", "failed", "unknown"]).toContain((await service.get("one", id)).state);
+		});
 		return service.get("one", id);
 	};
 	return { directory, store, service, browser, profile, story, request, finish, tray };
@@ -184,6 +186,24 @@ describe("ハイライト登録", () => {
 		expect(again.id).toBe(first.id);
 		expect(again).toMatchObject({ state: "completed", alreadyPresent: true });
 		expect(f.browser.add).toHaveBeenCalledTimes(1);
+	});
+	it("結果不明のジョブは書き込みを再送せず、状態照会だけで登録済みへ解決する", async () => {
+		const f = await fixture("after-failure");
+		const job = await f.service.create("one", "456", "first", f.request);
+		await vi.waitFor(() => expect(f.store.get(job.id)?.job.state).toBe("unknown"));
+		f.tray.push("999");
+		expect(await f.service.get("one", job.id)).toMatchObject({
+			state: "completed",
+			alreadyPresent: true,
+			verifiedPresent: true,
+			mediaId: "999",
+			errorCode: null,
+		});
+		expect(f.store.get(job.id)?.job.state).toBe("completed");
+		expect(f.browser.add).toHaveBeenCalledTimes(1);
+		// 解決済みなら以後は照会せずに同じ結果を返す。
+		await f.service.get("one", job.id);
+		expect(f.browser.contents).toHaveBeenCalledTimes(1);
 	});
 	it("読み取り専用のハイライト内容照会を返す", async () => {
 		const f = await fixture();

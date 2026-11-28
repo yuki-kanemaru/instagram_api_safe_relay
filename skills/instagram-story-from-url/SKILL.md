@@ -35,6 +35,8 @@ Relay本体は `/path/to/instagram_api_safe_relay`。このPCは `browser.type: 
 
 処理中・成功済み・結果不明は `instagram_operation_status` で照会し、新IDで再投稿しない。`commandSucceeded` だけで成功と判断せず、`result.state: published` と投稿先・公開範囲・メディアIDを照合する。ハイライトは `highlightResult.state` で別に確認する。`instagram_resume_highlight` は初回から登録先を指定した動画の同じ登録だけを再開し、`unknown` を再送しない。公開後の追加コメントPOSTは呼ばない。
 
+ハイライトの有無確認は読み取り専用の `instagram_highlight_stories`（ハイライト名または数値ID）でも行える。CLIが台帳へ記録する `highlightVerified`（トレイ照会の結果）は `instagram_operation_status` の応答に含まれる。Relayは `GET /v1/highlight-jobs/:id` の時点で `unknown`・`failed` のジョブを読み取り専用の内容照会で再確認し、対象が存在すれば `state: completed` と `verifiedPresent: true` を返す。保存要求は再送しない。投稿時コメントの `commentId` は、公開成功時のジョブ（`captionComment`）に残る。
+
 MCPの依存関係と接続設定はRelay側の `docs/mcp.md` を参照する。MCPのコード・仮想環境・認証ファイル・Codex設定はSkillのDrive同期に含めない。
 
 ### MCPが「処理を完了できませんでした」だけを返したとき
@@ -142,7 +144,7 @@ python '<skill-dir>/scripts/test_share_instagram_post.py'
 
 ユーザーの呼称がカタカナ・英字などの表記違いで、既存ハイライトの対応先が一意に決まる場合は、その既存タイトルへ読み替えてよい。候補が複数ある場合や対応するハイライトが無い場合は、新規作成せず確認する。
 
-すでに公開した操作へ後から追加する場合は、元のURL・公開範囲・プロファイル・文面・操作IDを使い、`--highlight-only --highlight 'idol'`を指定する。受理済みストーリーの状態を照会し、公開済みの同じメディアだけを登録する。未公開操作に`--highlight-only`を指定しても投稿しない。`--download-only`・`--preview-only`ではハイライト登録も行わない。
+すでに公開した操作へ後から追加する場合は、元のURL・公開範囲・プロファイル・操作IDを使い、`--highlight-only --highlight 'idol'`を指定する。文面は台帳の値を自動で引き継ぐため`--comment`の再指定は不要（明示する場合は既存と同一の文面を渡す。異なる文面は拒否される）。受理済みストーリーの状態を照会し、公開済みの同じメディアだけを登録する。未公開操作に`--highlight-only`を指定しても投稿しない。`--download-only`・`--preview-only`ではハイライト登録も行わない。
 
 ```bash
 # 投稿からハイライト登録まで

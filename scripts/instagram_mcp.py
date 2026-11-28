@@ -95,7 +95,8 @@ def _summary(operation_id):
     data = _ledger(operation_id)
     # 元投稿の生データ、署名付きURL、子プロセスの出力は返さない。
     keys = ("profile", "audience", "caption", "clip", "preview", "job", "result",
-            "highlightIntent", "highlightJob", "highlightResult", "mcpPublishAttempt")
+            "highlightIntent", "highlightTarget", "highlightJob", "highlightResult",
+            "highlightVerified", "highlightAttempts", "mcpPublishAttempt")
     return {"operationId": str(uuid.UUID(operation_id)), **{key: data[key] for key in keys if key in data}}
 
 
@@ -366,6 +367,41 @@ def instagram_operation_status(operation_id: str) -> dict[str, Any]:
 def instagram_highlights(profile: str | None = None) -> dict[str, Any]:
     """既存ハイライトの一覧と実アカウントを照合して返す。"""
     return _request("v1/highlights", _profile(profile))["data"]
+
+
+@mcp.tool(annotations=READ)
+def instagram_highlight_stories(
+    highlight: str | None = None,
+    highlight_id: str | None = None,
+    profile: str | None = None,
+) -> dict[str, Any]:
+    """既存ハイライト内のメディアID一覧を読み取る。登録も変更もしない。
+
+    ハイライト名（完全一致）か数値IDのどちらか一方を指定する。登録済みかどうかの
+    確認と、登録後の最終確認に使う。存在有無の判断はmediaIdsで行う。
+    """
+    if bool(highlight) == bool(highlight_id):
+        raise ToolError("ハイライト名か数値IDのどちらか一方を指定してください")
+    if highlight_id and not highlight_id.isdecimal():
+        raise ToolError("ハイライトIDは数値で指定してください")
+    selected = _profile(profile)
+    own = _request("v1/highlights", selected)["data"]
+    matches = []
+    for item in own.get("highlights", []):
+        if highlight_id:
+            wanted = item.get("id") == highlight_id
+        else:
+            wanted = item.get("title") == highlight
+        if wanted:
+            matches.append(item)
+    if len(matches) != 1:
+        raise ToolError("ハイライトを一意に確認できません。既存ハイライトの数値IDを指定してください")
+    target = matches[0]
+    tray = _request("v1/highlights/" + target["id"] + "/stories", selected)["data"]
+    if tray.get("account") != own.get("account") or tray.get("highlight") != target:
+        raise ToolError("ハイライトの読み取り結果が実アカウントと一致しません")
+    media_ids = tray.get("mediaIds", [])
+    return {"account": own.get("account"), "highlight": target, "mediaIds": media_ids, "count": len(media_ids)}
 
 
 @mcp.tool(annotations=WRITE)

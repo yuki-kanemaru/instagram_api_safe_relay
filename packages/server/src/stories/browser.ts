@@ -29,6 +29,8 @@ export type StoryPublisher = {
 	) => Promise<string>;
 	getFeedPost?: (shortcode: string) => Promise<StoryFeedPost>;
 	getFeedImage?: (shortcode: string) => Promise<{ bytes: Uint8Array; mimeType: string }>;
+	/** 投稿時コメントの保存確認結果（comment_as_caption方式でのみ記録する）。 */
+	captionComment?: () => { text: string; commentId: string | null } | null;
 	upload: (media: StoryMedia) => Promise<void>;
 	publish: (
 		account: StoryAccount,

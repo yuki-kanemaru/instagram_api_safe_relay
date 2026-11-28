@@ -24,6 +24,9 @@ export const highlightJobSchema = z.strictObject({
 	alreadyPresent: z.boolean().nullable(),
 	errorCode: z.string().nullable(),
 	retryOf: z.string().uuid().nullable().default(null),
+	// 結果不明のジョブを読み取り専用の内容照会で解決した記録。再登録の判断には使わない。
+	verifiedPresent: z.boolean().optional(),
+	verifiedAt: z.string().datetime().optional(),
 	createdAt: z.string().datetime(),
 	updatedAt: z.string().datetime(),
 });

@@ -67,6 +67,17 @@ export const storyJobSchema = z.strictObject({
 	mediaId: z.string().nullable(),
 	errorCode: z.enum(storyErrorCodes).nullable(),
 	feedPost: storyFeedPostReferenceSchema.optional(),
+	// 投稿時コメント（comment_as_caption）として保存を確認した本人コメント。後から照合できるようIDを残す。
+	captionComment: z
+		.strictObject({
+			text: z.string().min(1).max(2200),
+			commentId: z
+				.string()
+				.regex(/^[0-9]+$/)
+				.nullable(),
+			verifiedAt: z.string().datetime(),
+		})
+		.optional(),
 	comment: z
 		.strictObject({
 			state: z.enum(["sending", "completed", "unknown"]),

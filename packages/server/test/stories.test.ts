@@ -195,6 +195,20 @@ describe("ジョブと重複防止", () => {
 		expect(publisher.upload).not.toHaveBeenCalled();
 		expect(publisher.publish).not.toHaveBeenCalled();
 	});
+	it("投稿時コメントの保存確認IDを台帳へ残す", async () => {
+		const publisher = { ...backend(), captionComment: () => ({ text: "文面", commentId: "777" }) };
+		const f = await fixture(publisher);
+		const job = await f.service.create("one", "caption-id", {
+			filePath: f.filePath,
+			audience: "close_friends",
+			caption: "文面",
+		});
+		expect(await waitFor(f.service, job.id)).toMatchObject({
+			state: "published",
+			captionComment: { text: "文面", commentId: "777" },
+		});
+		expect(f.store.get(job.id)?.job.captionComment?.verifiedAt).toMatch(/^\d{4}-/);
+	});
 	it("キャプションを公開処理へ渡し、同じキーの文面変更を拒否する", async () => {
 		const { service, filePath, publisher } = await fixture();
 		const caption = "コメント🌸\n次の行";

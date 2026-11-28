@@ -20,7 +20,7 @@ const fake = () => ({
 	getMobileAccount: vi.fn(async () => account),
 	uploadPhoto: vi.fn(async () => undefined),
 	uploadVideo: vi.fn(async () => undefined),
-	publish: vi.fn(async () => "999"),
+	publish: vi.fn(async () => ({ mediaId: "999", commentId: null })),
 	listHighlights: vi.fn(async () => ({ account, highlights: [highlight] })),
 	highlightItems: vi.fn<() => Promise<string[]>>(async () => ["100"]),
 	addHighlightStory: vi.fn(async () => undefined),
@@ -138,8 +138,8 @@ describe("HTTP投稿アダプター", () => {
 			"targetPresent=true, missingCount=1, expectedCount=2, actualCount=1",
 		);
 		expect(client.addHighlightStory).toHaveBeenCalledTimes(1);
-		expect(client.highlightItems).toHaveBeenCalledTimes(4);
-		expect(wait).toHaveBeenCalledTimes(2);
+		expect(client.highlightItems).toHaveBeenCalledTimes(5);
+		expect(wait).toHaveBeenCalledTimes(3);
 	});
 	it("HTTPモードはブラウザー設定なしで使え、DMの誤用を拒否する", () => {
 		const profiles = [{ name: "http", browser: { type: "http", sessionFile: "/private/session.json" } }];

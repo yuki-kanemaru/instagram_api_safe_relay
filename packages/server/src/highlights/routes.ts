@@ -54,10 +54,10 @@ export const mountHighlightRoutes = (
 			return failure(c, error);
 		}
 	});
-	app.get("/v1/highlight-jobs/:id", (c) => {
+	app.get("/v1/highlight-jobs/:id", async (c) => {
 		try {
 			const name = profile(c);
-			return c.json({ data: service?.get(name, c.req.param("id")) });
+			return c.json({ data: await service?.get(name, c.req.param("id")) });
 		} catch (error) {
 			return failure(c, error);
 		}

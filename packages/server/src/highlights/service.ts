@@ -155,10 +155,35 @@ export class HighlightService {
 			return record.job;
 		});
 	}
-	get(name: string, id: string) {
+	async get(name: string, id: string) {
 		const record = this.#options.store.get(id);
 		if (!record || record.job.profile !== name) throw new StoryError("NOT_FOUND", "ハイライトジョブが見つかりません");
-		return record.job;
+		if (record.job.verifiedPresent !== undefined) return record.job;
+		if (record.job.state !== "unknown" && record.job.state !== "failed") return record.job;
+		// 結果不明のジョブは書き込みを再送せず、読み取り専用の内容照会だけで解決する。
+		let present: boolean;
+		try {
+			present = await this.#browser(this.#profile(name), (browser) => browser.contents(record.job.highlight)).then(
+				(ids) => ids.includes(record.job.mediaId),
+			);
+		} catch {
+			// 照会自体ができない場合は状態を変えず、そのまま返す。
+			return record.job;
+		}
+		const now = new Date().toISOString();
+		const job: HighlightJob = present
+			? {
+					...record.job,
+					state: "completed",
+					alreadyPresent: true,
+					errorCode: null,
+					verifiedPresent: true,
+					verifiedAt: now,
+					updatedAt: now,
+				}
+			: { ...record.job, verifiedPresent: false, verifiedAt: now };
+		await this.#options.store.save({ ...record, job }).catch(() => undefined);
+		return job;
 	}
 	async #execute(profile: RelayProfile, initial: HighlightRecord) {
 		let record = initial;

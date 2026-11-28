@@ -771,7 +771,7 @@ export class InstagramHttpClient {
 		signal: AbortSignal,
 		feedPost?: StoryFeedPostReference,
 		metadata?: Pick<StoryMedia, "width" | "height" | "mimeType" | "durationSeconds">,
-	): Promise<string> {
+	): Promise<{ mediaId: string; commentId: string | null }> {
 		validateId(id);
 		const video = metadata?.mimeType === "video/mp4";
 		const native = video || Boolean(feedPost) || caption !== "";
@@ -870,16 +870,16 @@ export class InstagramHttpClient {
 				"投稿ID・アカウント・公開範囲・文面の公開結果を確認できません。再送しません",
 				pk ?? undefined,
 			);
+		let commentId: string | null = null;
 		if (caption !== "") {
 			// 公開応答で所有者・公開範囲を照合済み。同じIDの本人コメントを専用一覧で確認する。
 			this.#commentTargets.add(pk);
-			let verified = false;
 			try {
-				verified = (await this.findOwnStoryComment(pk, caption, signal)) !== null;
+				commentId = await this.findOwnStoryComment(pk, caption, signal);
 			} catch {
-				verified = false;
+				commentId = null;
 			}
-			if (!verified) throw new StoryError("PUBLICATION_UNKNOWN", "投稿時コメントを確認できません。再投稿しません", pk);
+			if (!commentId) throw new StoryError("PUBLICATION_UNKNOWN", "投稿時コメントを確認できません。再投稿しません", pk);
 		}
 		if (feedPost) {
 			let proof = media;
@@ -911,7 +911,7 @@ export class InstagramHttpClient {
 			)
 				throw new StoryError("PUBLICATION_UNKNOWN", "公開後の元投稿リンクを確認できません。再送しません", pk);
 		}
-		return pk;
+		return { mediaId: pk, commentId };
 	}
 	close() {
 		this.#closed = true;

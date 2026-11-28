@@ -23,6 +23,7 @@ export const createHttpStoryPublisher = async (
 	let publishAttempted = false;
 	let closed = false;
 	let uploadedMedia: StoryMedia | undefined;
+	let captionComment: { text: string; commentId: string | null } | null = null;
 	const check = () => {
 		if (closed || signal.aborted) throw new StoryError("INTERRUPTED", "HTTP投稿を中断しました");
 	};
@@ -87,8 +88,20 @@ export const createHttpStoryPublisher = async (
 			if (current.id !== account.id || current.username !== account.username)
 				throw new StoryError("ACCOUNT_CHANGED", "投稿先アカウントが変わりました");
 			publishAttempted = true;
-			return client.publish(uploadId, account, audience, caption, signal, feedPost, uploadedMedia);
+			const { mediaId, commentId } = await client.publish(
+				uploadId,
+				account,
+				audience,
+				caption,
+				signal,
+				feedPost,
+				uploadedMedia,
+			);
+			// 投稿時コメントの保存確認結果を台帳へ渡せるよう保持する。
+			if (caption !== "") captionComment = { text: caption, commentId };
+			return mediaId;
 		},
+		captionComment: () => captionComment,
 		close: async () => {
 			closed = true;
 		},
@@ -98,7 +111,7 @@ export const createHttpStoryPublisher = async (
 export const createHttpHighlights = async (
 	client: InstagramHttpClient,
 	signal: AbortSignal,
-	waitForVisibility: () => Promise<void> = () => delay(2000, undefined, { signal }),
+	waitForVisibility: (delayMs?: number) => Promise<void> = (delayMs = 2000) => delay(delayMs, undefined, { signal }),
 ): Promise<HighlightBrowser> => {
 	let closed = false;
 	let saveAttempted = false;
@@ -132,10 +145,11 @@ export const createHttpHighlights = async (
 			check();
 			saveAttempted = true;
 			await client.addHighlightStory(highlight.id, mediaId, signal, highlight.title);
-			// 保存要求は再送せず、反映遅延に備えて読み取りだけを最大3回行う。
+			// 保存要求は再送せず、反映遅延に備えて読み取りだけを段階的に最大4回行う。
+			const delays = [2000, 4000, 8000];
 			let details = "";
-			for (let attempt = 0; attempt < 3; attempt++) {
-				if (attempt > 0) await waitForVisibility();
+			for (let attempt = 0; attempt <= delays.length; attempt++) {
+				if (attempt > 0) await waitForVisibility(delays[attempt - 1]);
 				check();
 				const after = await client.highlightItems(highlight.id, signal);
 				const targetPresent = after.includes(mediaId);

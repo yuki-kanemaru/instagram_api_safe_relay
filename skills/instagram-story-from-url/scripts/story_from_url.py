@@ -15,6 +15,21 @@ HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be",
          "tiktok.com", "www.tiktok.com", "vt.tiktok.com", "vm.tiktok.com"}
 
 
+def force_utf8_stdio():
+    """コンソールやパイプへ出す日本語がWindowsのコードページで化けないようUTF-8へ固定する。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            pass
+
+
+force_utf8_stdio()
+
+
 def save(file, data):
     temporary = file.with_suffix(".tmp")
     temporary.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -119,9 +134,14 @@ def main():
 
 def run(args, directory):
     ledger = directory / "operation.json"
-    intent = {"url": args.url, "audience": args.audience, "profile": args.profile, "caption": getattr(args, "caption", "")}
-    data = json.loads(ledger.read_text(encoding="utf-8")) if ledger.exists() else {
-        **intent, "key": "url-story-" + str(args.operation)}
+    data = json.loads(ledger.read_text(encoding="utf-8")) if ledger.exists() else None
+    caption = getattr(args, "caption", "") or ""
+    # 既存操作の再開では文面の再入力を要求せず台帳の値を引き継ぐ。明示指定があればそちらを優先する。
+    if data is not None and not caption and data.get("caption"):
+        caption = data["caption"]
+    intent = {"url": args.url, "audience": args.audience, "profile": args.profile, "caption": caption}
+    if data is None:
+        data = {**intent, "key": "url-story-" + str(args.operation)}
     if data.get("comment"):
         raise RuntimeError("旧方式の公開後コメントを含む操作です。投稿時コメントへの変換・追記・再投稿は行いません")
     clip = {"start": getattr(args, "clip_start", None), "end": getattr(args, "clip_end", None)}
@@ -131,8 +151,11 @@ def run(args, directory):
             raise RuntimeError("同じ操作IDの切り出し範囲は変更できません")
     if clip is not None:
         data["clip"] = clip
-    if any(data.get(k, "" if k == "caption" else None) != v for k, v in intent.items()):
-        raise RuntimeError("操作IDを異なるURL・公開範囲・プロファイル・キャプションに再利用できません")
+    mismatched = [key for key, value in intent.items()
+                  if data.get(key, "" if key == "caption" else None) != value]
+    if mismatched:
+        raise RuntimeError("操作IDの既存値と一致しない項目があります（同じ操作IDの値は変更できません）: "
+                           + ", ".join(mismatched))
     data.update(intent)
     check_caption_transport(data, ledger.exists())
     highlight = getattr(args, "highlight", None)

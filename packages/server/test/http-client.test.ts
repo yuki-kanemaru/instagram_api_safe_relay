@@ -103,9 +103,10 @@ describe("ブラウザーを使わない固定HTTP通信", () => {
 		]);
 		const client = await f.open();
 		const metadata = { mimeType: "video/mp4" as const, width: 720, height: 1280, durationSeconds: 60 };
-		expect(await client.publish("1234567890123", account, "close_friends", "文面", signal(), undefined, metadata)).toBe(
-			"999",
-		);
+		expect(await client.publish("1234567890123", account, "close_friends", "文面", signal(), undefined, metadata)).toEqual({
+			mediaId: "999",
+			commentId: "777",
+		});
 		const body = f.fetcher.mock.calls[1]?.[1]?.body as URLSearchParams;
 		const payload = JSON.parse((body.get("signed_body") ?? "").replace(/^SIGNATURE\./, ""));
 		expect(payload.audience).toBe("besties");
@@ -137,7 +138,7 @@ describe("ブラウザーを使わない固定HTTP通信", () => {
 				height: 1920,
 				durationSeconds: null,
 			});
-			if (owner === "123") await expect(result).resolves.toBe("999");
+			if (owner === "123") await expect(result).resolves.toEqual({ mediaId: "999", commentId: "777" });
 			else await expect(result).rejects.toMatchObject({ code: "PUBLICATION_UNKNOWN", mediaId: "999" });
 			expect(f.fetcher.mock.calls.filter(([, options]) => options?.method === "POST")).toHaveLength(1);
 			expect(f.fetcher.mock.calls[2]?.[0]).toBe(
@@ -153,7 +154,7 @@ describe("ブラウザーを使わない固定HTTP通信", () => {
 		const metadata = { mimeType: "video/mp4" as const, width: 720, height: 1280, durationSeconds: 15.066667 };
 		expect(
 			await (await f.open()).publish("1234567890123", account, "close_friends", "", signal(), undefined, metadata),
-		).toBe("999");
+		).toEqual({ mediaId: "999", commentId: null });
 		const call = f.fetcher.mock.calls[1];
 		expect(call?.[0]).toBe("https://i.instagram.com/api/v1/media/configure_to_story/?video=1");
 		const body = call?.[1]?.body as URLSearchParams;
@@ -335,7 +336,10 @@ describe("ブラウザーを使わない固定HTTP通信", () => {
 		const media = { pk: "999", user: { pk: "123" }, story_feed_media: [{ media_id: "64", media_owner_id: "456" }] };
 		const f = await fixture([ok({ user: { pk: "123", username: "owner" } }), ok({ items: [source] }), ok({ media })]);
 		const client = await f.open();
-		expect(await client.publish("1234567890123", account, "all", "", signal(), ref)).toBe("999");
+		expect(await client.publish("1234567890123", account, "all", "", signal(), ref)).toEqual({
+			mediaId: "999",
+			commentId: null,
+		});
 		const body = f.fetcher.mock.calls[2]?.[1]?.body as URLSearchParams;
 		const signed = JSON.parse((body.get("signed_body") ?? "").replace(/^SIGNATURE\./, ""));
 		expect(signed.reshared_media_id).toBe("64");
