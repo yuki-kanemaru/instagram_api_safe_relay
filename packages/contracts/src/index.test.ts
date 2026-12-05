@@ -1,11 +1,14 @@
 import { describe, expect, it } from "vitest";
 import {
 	createNoteInputSchema,
+	followerRelationshipKindSchema,
+	followerUserSchema,
 	getOperationHttpPath,
 	getPublicProfileInputSchema,
 	listPublicProfileMediaInputSchema,
 	mapVerifiedPublic,
 	PublicAccessError,
+	syncFollowersInputSchema,
 } from "./index.js";
 
 describe("入力契約", () => {
@@ -60,6 +63,34 @@ describe("ノート入力契約", () => {
 			createNoteInputSchema.parse({
 				text: "ok",
 				music: { audioAssetId: "abc", audioClusterId: "67890" },
+			}),
+		).toThrow();
+	});
+});
+
+describe("フォロワー追跡契約", () => {
+	it("同期入力・関係種別・ユーザーをstrictに検証する", () => {
+		expect(syncFollowersInputSchema.parse({})).toEqual({ force: false });
+		expect(syncFollowersInputSchema.parse({ force: true })).toEqual({ force: true });
+		expect(() => syncFollowersInputSchema.parse({ force: true, extra: 1 })).toThrow();
+		expect(followerRelationshipKindSchema.parse("not_following_back")).toBe("not_following_back");
+		expect(() => followerRelationshipKindSchema.parse("unknown")).toThrow();
+		expect(
+			followerUserSchema.parse({
+				id: "123456",
+				username: "alice",
+				fullName: "Alice",
+				isPrivate: false,
+				isVerified: true,
+			}),
+		).toMatchObject({ id: "123456", username: "alice" });
+		expect(() =>
+			followerUserSchema.parse({
+				id: "not-a-number",
+				username: "alice",
+				fullName: "Alice",
+				isPrivate: false,
+				isVerified: false,
 			}),
 		).toThrow();
 	});

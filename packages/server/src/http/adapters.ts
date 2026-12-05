@@ -3,6 +3,8 @@ import { createHash, randomInt } from "node:crypto";
 import fs from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import type { FollowerClient } from "../followers/client.js";
+import { FollowerError } from "../followers/errors.js";
 import type { HighlightBrowser } from "../highlights/browser.js";
 import type { NoteClient } from "../notes/client.js";
 import { NoteError } from "../notes/errors.js";
@@ -108,6 +110,60 @@ export const createHttpStoryPublisher = async (
 			closed = true;
 		},
 	};
+};
+
+export const createHttpFollowers = async (
+	client: InstagramHttpClient,
+	signal: AbortSignal,
+): Promise<FollowerClient> => {
+	let closed = false;
+	const check = () => {
+		if (closed || signal.aborted) throw new FollowerError("INTERRUPTED", "フォロワー操作を中断しました");
+	};
+	return {
+		getOwnProfileCounts: async () => {
+			check();
+			try {
+				return await client.getOwnProfileCounts(signal);
+			} catch (error) {
+				throw mapFollowerError(error);
+			}
+		},
+		listOwnFriendshipsPage: async (kind, maxId) => {
+			check();
+			try {
+				return await client.listOwnFriendshipsPage(kind, maxId, signal);
+			} catch (error) {
+				throw mapFollowerError(error);
+			}
+		},
+		close: async () => {
+			closed = true;
+		},
+	};
+};
+
+const mapFollowerError = (error: unknown): never => {
+	if (error instanceof FollowerError) throw error;
+	if (error instanceof StoryError) {
+		if (error.code === "FEED_SHARE_UNAVAILABLE")
+			throw new FollowerError("SESSION_NOT_READY", "モバイルAPIで保存済みセッションを利用できません");
+		switch (error.code) {
+			case "INVALID_INPUT":
+			case "UNKNOWN_PROFILE":
+			case "SESSION_NOT_READY":
+			case "ACCOUNT_CHANGED":
+			case "CATALOG_STALE":
+			case "IDEMPOTENCY_CONFLICT":
+			case "INTERRUPTED":
+			case "STORAGE_UNAVAILABLE":
+			case "NOT_FOUND":
+				throw new FollowerError(error.code, error.message);
+			default:
+				throw new FollowerError("CATALOG_STALE", error.message);
+		}
+	}
+	throw new FollowerError("CATALOG_STALE", "フォロワー操作の結果を確認できません");
 };
 
 export const createHttpHighlights = async (

@@ -192,16 +192,72 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_schema_marks_writes_and_hides_raw_proxy(self):
         tools = {tool.name: tool for tool in await server.mcp.list_tools()}
-        self.assertEqual(len(tools), 13)
+        self.assertEqual(len(tools), 19)
         self.assertTrue(tools["instagram_accounts"].annotations.readOnlyHint)
         self.assertTrue(tools["instagram_notes_current"].annotations.readOnlyHint)
         self.assertTrue(tools["instagram_notes_music_search"].annotations.readOnlyHint)
         self.assertTrue(tools["instagram_note_status"].annotations.readOnlyHint)
+        self.assertTrue(tools["instagram_followers_sync_status"].annotations.readOnlyHint)
+        self.assertTrue(tools["instagram_followers_summary"].annotations.readOnlyHint)
+        self.assertTrue(tools["instagram_followers_unfollowers"].annotations.readOnlyHint)
+        self.assertTrue(tools["instagram_followers_changes"].annotations.readOnlyHint)
+        self.assertTrue(tools["instagram_followers_relationships"].annotations.readOnlyHint)
+        self.assertFalse(tools["instagram_followers_sync"].annotations.readOnlyHint)
         self.assertFalse(tools["instagram_publish_operation"].annotations.readOnlyHint)
         self.assertFalse(tools["instagram_create_note"].annotations.readOnlyHint)
         self.assertIn("expected_audience", tools["instagram_publish_operation"].inputSchema["required"])
         self.assertIsNotNone(tools["instagram_status"].outputSchema)
         self.assertNotIn("request", tools)
+
+    async def test_follower_tools_validate_and_sync(self):
+        with patch.object(server, "_profile", return_value="account1"), patch.object(server, "_request") as api:
+            with self.assertRaises(ToolError):
+                await server.instagram_followers_sync(operation_id="not-a-uuid")
+            with self.assertRaises(ToolError):
+                server.instagram_followers_sync_status("not-a-uuid")
+            with self.assertRaises(ToolError):
+                server.instagram_followers_unfollowers(limit=0)
+            with self.assertRaises(ToolError):
+                server.instagram_followers_changes(limit=201)
+            with self.assertRaises(ToolError):
+                server.instagram_followers_relationships(kind="invalid")  # type: ignore[arg-type]
+            with self.assertRaises(ToolError):
+                server.instagram_followers_relationships(offset=-1)
+            api.assert_not_called()
+
+        job_id = str(uuid.uuid4())
+        op_id = str(uuid.uuid4())
+        responses = [
+            {"data": {"id": job_id, "state": "queued"}},
+            {"data": {"id": job_id, "state": "syncing"}},
+            {"data": {"id": job_id, "state": "completed", "snapshotId": str(uuid.uuid4())}},
+        ]
+        with patch.object(server, "_profile", return_value="account1"), \
+                patch.object(server, "_request", side_effect=responses) as api, \
+                patch.object(server.asyncio, "sleep", new_callable=AsyncMock):
+            res = await server.instagram_followers_sync(force=True, operation_id=op_id)
+        self.assertEqual(res["operationId"], op_id)
+        self.assertEqual(res["job"]["state"], "completed")
+        self.assertEqual(api.call_args_list[0].args, ("v1/followers/sync", "account1", op_id, {"force": True}))
+        self.assertEqual(api.call_args_list[1].args, ("v1/followers/sync-jobs/" + job_id, "account1"))
+
+        with patch.object(server, "_profile", return_value="account1"), \
+                patch.object(server, "_request", return_value={"data": {"totalEvents": 1}}) as api:
+            summary = server.instagram_followers_summary()
+            unfollowers = server.instagram_followers_unfollowers(limit=10)
+            changes = server.instagram_followers_changes(limit=5)
+            rels = server.instagram_followers_relationships(kind="mutual", limit=20, offset=10)
+        self.assertEqual(summary, {"totalEvents": 1})
+        self.assertEqual(unfollowers, {"totalEvents": 1})
+        self.assertEqual(changes, {"totalEvents": 1})
+        self.assertEqual(rels, {"totalEvents": 1})
+        self.assertEqual(api.call_args_list[0].args, ("v1/followers/summary", "account1"))
+        self.assertEqual(api.call_args_list[1].args, ("v1/followers/unfollowers?limit=10", "account1"))
+        self.assertEqual(api.call_args_list[2].args, ("v1/followers/changes?limit=5", "account1"))
+        self.assertEqual(
+            api.call_args_list[3].args,
+            ("v1/followers/relationships?kind=mutual&limit=20&offset=10", "account1"),
+        )
 
     async def test_note_tools_validate_and_post_with_music(self):
         with patch.object(server, "_profile", return_value="account1"), patch.object(server, "_request") as api:
@@ -272,7 +328,7 @@ async def stdio_check(live=False):
         async with ClientSession(reader, writer) as session:
             await session.initialize()
             tools = await session.list_tools()
-            assert len(tools.tools) == 13
+            assert len(tools.tools) == 19
             rejected = await session.call_tool("instagram_publish_operation", {
                 "operation_id": "invalid-id", "expected_account_id": "0", "expected_audience": "all"})
             assert rejected.isError

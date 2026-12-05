@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+export * from "./followers.js";
 export * from "./highlights.js";
 export * from "./notes.js";
 export * from "./stories.js";

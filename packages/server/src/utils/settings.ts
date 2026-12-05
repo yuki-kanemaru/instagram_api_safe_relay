@@ -74,6 +74,23 @@ export const settingsSchema = z
 				operationTimeoutMs: z.number().int().min(30000).max(300000).default(60000),
 			})
 			.default({ enabled: false, stateDir: "./note_data", operationTimeoutMs: 60000 }),
+		followers: z
+			.strictObject({
+				enabled: z.boolean().default(false),
+				stateDir: z.string().min(1).default("./follower_data"),
+				operationTimeoutMs: z.number().int().min(10_000).max(600_000).default(180_000),
+				pageDelayMs: z.number().int().min(0).max(10_000).default(1_200),
+				maxPagesPerList: z.number().int().min(1).max(200).default(60),
+				minSyncIntervalSeconds: z.number().int().min(0).max(86_400).default(300),
+			})
+			.default({
+				enabled: false,
+				stateDir: "./follower_data",
+				operationTimeoutMs: 180_000,
+				pageDelayMs: 1_200,
+				maxPagesPerList: 60,
+				minSyncIntervalSeconds: 300,
+			}),
 		stories: z
 			.strictObject({
 				enabled: z.boolean().default(false),

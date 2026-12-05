@@ -5,6 +5,7 @@ import type {
 	CreateNoteInput,
 	CurrentNote,
 	CurrentNoteResponse,
+	FollowerUser,
 	Highlight,
 	NoteMusicSearchResult,
 	NoteMusicTrack,
@@ -193,6 +194,10 @@ export class InstagramHttpClient {
 					"X-Requested-With": "XMLHttpRequest",
 					Origin: "https://www.instagram.com",
 					Referer: "https://www.instagram.com/",
+					// 2026-12以降、Sec-Fetch-*のないWeb API要求にはJSONではなくHTMLシェルが返る。
+					...(kind === "html"
+						? {}
+						: { "Sec-Fetch-Site": "same-origin", "Sec-Fetch-Mode": "cors", "Sec-Fetch-Dest": "empty" }),
 					...extraHeaders,
 				};
 		if (body instanceof URLSearchParams && !mobile) {
@@ -459,10 +464,115 @@ export class InstagramHttpClient {
 			throw new StoryError("COMMENT_UNKNOWN", "コメント送信後の照合ができません。再送しません");
 		return found;
 	}
+	/** 自分のアカウント固定のプロフィール数値読み取り。任意のユーザー指定は受け付けない。 */
+	async getOwnProfileCounts(
+		signal: AbortSignal,
+	): Promise<{ account: StoryAccount; followerCount: number | null; followingCount: number | null }> {
+		const account = await this.getMobileAccount(signal);
+		const data = await this.#json(
+			"i.instagram.com",
+			`/api/v1/users/${account.id}/info/`,
+			signal,
+			undefined,
+			{},
+			"json",
+			true,
+		);
+		const user = object(data.user);
+		const userId = numericId(user.pk ?? user.pk_id ?? user.id);
+		if (userId !== null && userId !== account.id)
+			throw new StoryError("ACCOUNT_CHANGED", "モバイルAPIのプロフィール読み取り先が一致しません");
+		if (userId === null) throw new StoryError("CATALOG_STALE", "自分のユーザーIDを確認できません");
+		const toCount = (value: unknown): number | null =>
+			typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+		let followerCount = toCount(user.follower_count);
+		let followingCount = toCount(user.following_count);
+		if (followerCount === null && followingCount === null) {
+			// モバイル応答から両方のカウントが欠けた場合だけ、自分のユーザー名固定のWeb読み取りへフォールバックする。
+			try {
+				const webData = await this.#json(
+					"www.instagram.com",
+					`/api/v1/users/web_profile_info/?username=${encodeURIComponent(account.username)}`,
+					signal,
+				);
+				const webUser = object(object(webData.data).user);
+				if (numericId(webUser.id) === account.id) {
+					followerCount = toCount(object(webUser.edge_followed_by).count);
+					followingCount = toCount(object(webUser.edge_follow).count);
+				}
+			} catch (error) {
+				if (
+					error instanceof StoryError &&
+					(error.code === "SESSION_NOT_READY" || error.code === "ACCOUNT_CHANGED" || error.code === "INTERRUPTED")
+				)
+					throw error;
+				// Web API側の応答形式変化（CATALOG_STALE 等）はフォールバック失敗として扱い、nullのまま進める。
+			}
+		}
+		return { account, followerCount, followingCount };
+	}
+	/** 自分のフォロワー/フォロー1ページ分の読み取り。セッションの本人ID以外へは送らない。 */
+	async listOwnFriendshipsPage(
+		kind: "followers" | "following",
+		maxId: string | null,
+		signal: AbortSignal,
+	): Promise<{ users: FollowerUser[]; nextMaxId: string | null; hasMore: boolean }> {
+		validateId(this.#session.account.id);
+		if (
+			maxId !== null &&
+			(typeof maxId !== "string" || maxId.length === 0 || maxId.length > 512 || /[\r\n\0]/.test(maxId))
+		)
+			throw new StoryError("INVALID_INPUT", "ページングIDが不正です");
+		const params = new URLSearchParams({ count: "50" });
+		if (kind === "followers") params.set("search_surface", "follow_list_page");
+		if (maxId !== null) params.set("max_id", maxId);
+		const data = await this.#json(
+			"i.instagram.com",
+			`/api/v1/friendships/${this.#session.account.id}/${kind}/?${params.toString()}`,
+			signal,
+			undefined,
+			{},
+			"json",
+			true,
+		);
+		if (!Array.isArray(data.users)) throw new StoryError("CATALOG_STALE", "フォロワー一覧の応答形式を確認できません");
+		const users: FollowerUser[] = [];
+		for (const rawEntry of data.users) {
+			const entry = object(rawEntry);
+			const id = numericId(entry.pk ?? entry.pk_id ?? entry.id);
+			const rawUsername = entry.username;
+			const username =
+				typeof rawUsername === "string" &&
+				rawUsername.length > 0 &&
+				rawUsername.length <= 64 &&
+				![...rawUsername].some((char) => char.charCodeAt(0) < 0x20)
+					? rawUsername
+					: null;
+			if (!id || !username)
+				throw new StoryError("CATALOG_STALE", "フォロワー一覧の要素にIDまたはユーザー名がありません");
+			const fullName = typeof entry.full_name === "string" ? entry.full_name.slice(0, 300) : "";
+			users.push({
+				id,
+				username,
+				fullName,
+				isPrivate: entry.is_private === true,
+				isVerified: entry.is_verified === true,
+			});
+		}
+		const nextMaxId =
+			typeof data.next_max_id === "string" && data.next_max_id.length > 0
+				? data.next_max_id
+				: typeof data.next_max_id === "number" && Number.isSafeInteger(data.next_max_id)
+					? String(data.next_max_id)
+					: null;
+		return { users, nextMaxId, hasMore: data.has_more === true || nextMaxId !== null };
+	}
 	async getAccount(signal: AbortSignal): Promise<StoryAccount> {
 		// Web用の固定読み取りAPI。編集・保存の要求は送らない。
 		const data = await this.#json("www.instagram.com", "/api/v1/accounts/edit/web_form_data/", signal);
 		const username = object(data.form_data).username;
+		// 2026-12以降、web_form_dataからusernameが消えた。欠落時はIDとユーザー名を厳密照合するモバイルAPIへ切り替える。
+		if (username === undefined) return await this.getMobileAccount(signal);
 		if (username !== this.#session.account.username) {
 			this.#options.onSessionError?.("session_not_ready");
 			throw new StoryError("ACCOUNT_CHANGED", "保存した投稿先と実ログインアカウントが一致しません");

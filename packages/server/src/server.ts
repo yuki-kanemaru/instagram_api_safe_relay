@@ -6,6 +6,8 @@ import { AccountService } from "./accounts/service.js";
 import { createApp } from "./app.js";
 import { DmService } from "./direct/service.js";
 import { DmStore } from "./direct/store.js";
+import { FollowerService } from "./followers/service.js";
+import { FollowerStore } from "./followers/store.js";
 import { HighlightService } from "./highlights/service.js";
 import { HighlightStore } from "./highlights/store.js";
 import { HttpProfileManager } from "./http/profile-manager.js";
@@ -88,6 +90,11 @@ if (settings.notes.enabled) {
 	await store.open();
 	notes = new NoteService({ settings: settings.notes, profiles, store });
 }
+let followers: FollowerService | undefined;
+if (settings.followers.enabled) {
+	const store = await FollowerStore.open(settings.followers.stateDir);
+	followers = new FollowerService({ settings: settings.followers, profiles, store });
+}
 const accounts = new AccountService(profiles, settings.accountSelectionFile);
 await accounts.open();
 const app = createApp({
@@ -101,12 +108,14 @@ const app = createApp({
 	...(storyMentions ? { storyMentions } : {}),
 	...(highlights ? { highlights } : {}),
 	...(notes ? { notes } : {}),
+	...(followers ? { followers } : {}),
 });
 const httpServer = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: settings.port });
 let shuttingDown = false;
 const shutdown = async () => {
 	if (shuttingDown) return;
 	shuttingDown = true;
+	await followers?.close();
 	await notes?.close();
 	await highlights?.close();
 	await stories?.close();

@@ -27,6 +27,7 @@ from share_instagram_post import canonical_url
 from story_from_url import HOSTS, check_caption_transport, save
 
 Audience = Literal["all", "close_friends"]
+RelationshipKind = Literal["followers", "following", "mutual", "not_following_back", "fans"]
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
 LOCAL = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)
 WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)
@@ -507,6 +508,90 @@ def instagram_note_status(job_id: str, profile: str | None = None) -> dict[str, 
     except (ValueError, TypeError, AttributeError):
         raise ToolError("job_idはUUIDで指定してください") from None
     return _request("v1/notes/" + normalized, _profile(profile))["data"]
+
+
+@mcp.tool(annotations=LOCAL)
+async def instagram_followers_sync(
+    force: bool = False,
+    profile: str | None = None,
+    operation_id: str | None = None,
+) -> dict[str, Any]:
+    """ログイン中アカウントのフォロワー/フォロー一覧を同期し、前回との差分（フォロー解除された相手等）を記録する。
+
+    Instagram側には読み取りのみ行い、フォロー・解除等の書き込みは行わない。
+    進行中のまま戻った場合は新しいoperation_idで再実行せず、instagram_followers_sync_statusで状態を確認する。
+    """
+    if operation_id:
+        try:
+            key = str(uuid.UUID(operation_id))
+        except (ValueError, TypeError, AttributeError):
+            raise ToolError("operation_idはUUIDで指定してください") from None
+    else:
+        key = str(uuid.uuid4())
+    selected = await asyncio.to_thread(_profile, profile)
+    job = (await asyncio.to_thread(_request, "v1/followers/sync", selected, key, {"force": bool(force)}))["data"]
+    job_id = job.get("id")
+    if not job_id:
+        return {"operationId": key, "job": job}
+    normalized_id = str(uuid.UUID(job_id))
+    for _ in range(60):
+        if job.get("state") not in {"queued", "syncing"}:
+            break
+        await asyncio.sleep(1)
+        job = (await asyncio.to_thread(_request, "v1/followers/sync-jobs/" + normalized_id, selected))["data"]
+    return {"operationId": key, "job": job}
+
+
+@mcp.tool(annotations=READ)
+def instagram_followers_sync_status(job_id: str, profile: str | None = None) -> dict[str, Any]:
+    """フォロワー同期ジョブの最新状態と差分結果を取得する。再同期は行わない。"""
+    try:
+        normalized = str(uuid.UUID(job_id))
+    except (ValueError, TypeError, AttributeError):
+        raise ToolError("job_idはUUIDで指定してください") from None
+    return _request("v1/followers/sync-jobs/" + normalized, _profile(profile))["data"]
+
+
+@mcp.tool(annotations=READ)
+def instagram_followers_summary(profile: str | None = None) -> dict[str, Any]:
+    """保存済みの最新フォロワー数・フォロー数・相互/片思い数・直近の差分要約を返す。Instagramへ通信しない。"""
+    return _request("v1/followers/summary", _profile(profile))["data"]
+
+
+@mcp.tool(annotations=READ)
+def instagram_followers_unfollowers(limit: int = 50, profile: str | None = None) -> dict[str, Any]:
+    """過去の同期で検出した「誰がいつフォローを外したか」の履歴を新しい順で返す。Instagramへ通信しない。"""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 500:
+        raise ToolError("limitは1から500の整数で指定してください")
+    query = urllib.parse.urlencode({"limit": limit})
+    return _request("v1/followers/unfollowers?" + query, _profile(profile))["data"]
+
+
+@mcp.tool(annotations=READ)
+def instagram_followers_changes(limit: int = 20, profile: str | None = None) -> dict[str, Any]:
+    """過去の同期ごとのフォロワー・フォロー増減差分（外された人・新規・ユーザー名変更）を新しい順で返す。"""
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 200:
+        raise ToolError("limitは1から200の整数で指定してください")
+    query = urllib.parse.urlencode({"limit": limit})
+    return _request("v1/followers/changes?" + query, _profile(profile))["data"]
+
+
+@mcp.tool(annotations=READ)
+def instagram_followers_relationships(
+    kind: RelationshipKind = "not_following_back",
+    limit: int = 200,
+    offset: int = 0,
+    profile: str | None = None,
+) -> dict[str, Any]:
+    """最新スナップショットのフォロワー/フォロー関係一覧（片思い・相互・ファン等）を返す。"""
+    if kind not in {"followers", "following", "mutual", "not_following_back", "fans"}:
+        raise ToolError("kindはfollowers/following/mutual/not_following_back/fansのいずれかを指定してください")
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit < 1 or limit > 500:
+        raise ToolError("limitは1から500の整数で指定してください")
+    if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+        raise ToolError("offsetは0以上の整数で指定してください")
+    query = urllib.parse.urlencode({"kind": kind, "limit": limit, "offset": offset})
+    return _request("v1/followers/relationships?" + query, _profile(profile))["data"]
 
 
 if __name__ == "__main__":

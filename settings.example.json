@@ -2,6 +2,14 @@
 	"storyMentions": { "enabled": false, "stateDir": "./story_mention_data", "operationTimeoutMs": 300000 },
 	"direct": { "enabled": false, "stateDir": "./dm_data", "operationTimeoutMs": 60000 },
 	"notes": { "enabled": false, "stateDir": "./note_data", "operationTimeoutMs": 60000 },
+	"followers": {
+		"enabled": false,
+		"stateDir": "./follower_data",
+		"operationTimeoutMs": 180000,
+		"pageDelayMs": 1200,
+		"maxPagesPerList": 60,
+		"minSyncIntervalSeconds": 300
+	},
 	"port": 3000,
 	"logLevel": "info",
 	"dashboard": true,

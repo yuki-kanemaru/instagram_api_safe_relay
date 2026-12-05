@@ -2,7 +2,7 @@ import type { MediaSession } from "../media-session.js";
 import { StoryError } from "../stories/errors.js";
 import type { RelayProfile } from "../types.js";
 import { SerialQueue } from "../utils/queue.js";
-import { createHttpHighlights, createHttpNotes, createHttpStoryPublisher } from "./adapters.js";
+import { createHttpFollowers, createHttpHighlights, createHttpNotes, createHttpStoryPublisher } from "./adapters.js";
 import { InstagramHttpClient } from "./client.js";
 
 /** ブラウザーも常時ポーリングも起動しない。認証は開始時・各操作前に確認する。 */
@@ -35,6 +35,7 @@ export class HttpProfileManager {
 					createHighlights: (signal) =>
 						createHttpHighlights(client, AbortSignal.any([signal, this.#controller.signal])),
 					createNotes: (signal) => createHttpNotes(client, AbortSignal.any([signal, this.#controller.signal])),
+					createFollowers: (signal) => createHttpFollowers(client, AbortSignal.any([signal, this.#controller.signal])),
 				};
 				return task(session);
 			});
