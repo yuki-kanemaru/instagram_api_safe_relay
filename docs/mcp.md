@@ -37,6 +37,10 @@ codex mcp get instagram
 | `instagram_operation_status` | 元の操作・既存の投稿ジョブ・ハイライトジョブの照会 |
 | `instagram_highlights` | 既存ハイライト一覧の取得 |
 | `instagram_resume_highlight` | 初回指定済みの動画のハイライト登録を再開 |
+| `instagram_notes_current` | 現在の自分のノート照会 |
+| `instagram_notes_music_search` | ノート用楽曲の検索・候補取得 |
+| `instagram_create_note` | テキストノート・曲付きノートの投稿 |
+| `instagram_note_status` | ノート投稿ジョブの状態照会 |
 
 最初に状態・アカウントを確認します。プレビュー初回にURL、公開範囲、コメント、動画の切り出し、登録先を指定します。操作IDを省略した初回プレビューはUUIDを作ります。再開は同じIDと引数を指定します。プレビューはInstagramへアップロード・公開しません。
 

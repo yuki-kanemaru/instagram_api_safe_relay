@@ -9,6 +9,8 @@ import { DmStore } from "./direct/store.js";
 import { HighlightService } from "./highlights/service.js";
 import { HighlightStore } from "./highlights/store.js";
 import { HttpProfileManager } from "./http/profile-manager.js";
+import { NoteService } from "./notes/service.js";
+import { NoteStore } from "./notes/store.js";
 import { StoryService } from "./stories/service.js";
 import { StoryStore } from "./stories/store.js";
 import { MentionService } from "./story-mentions/service.js";
@@ -80,6 +82,12 @@ if (settings.storyMentions.enabled) {
 	await store.open();
 	storyMentions = new MentionService({ settings: settings.storyMentions, profiles, store });
 }
+let notes: NoteService | undefined;
+if (settings.notes.enabled) {
+	const store = new NoteStore(settings.notes.stateDir);
+	await store.open();
+	notes = new NoteService({ settings: settings.notes, profiles, store });
+}
 const accounts = new AccountService(profiles, settings.accountSelectionFile);
 await accounts.open();
 const app = createApp({
@@ -92,12 +100,14 @@ const app = createApp({
 	...(direct ? { direct } : {}),
 	...(storyMentions ? { storyMentions } : {}),
 	...(highlights ? { highlights } : {}),
+	...(notes ? { notes } : {}),
 });
 const httpServer = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: settings.port });
 let shuttingDown = false;
 const shutdown = async () => {
 	if (shuttingDown) return;
 	shuttingDown = true;
+	await notes?.close();
 	await highlights?.close();
 	await stories?.close();
 	await direct?.close();

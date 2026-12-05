@@ -1,7 +1,17 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { Highlight, StoryAccount, StoryFeedPost, StoryFeedPostReference } from "instagram-api-safe-contracts";
+import type {
+	CreateNoteInput,
+	CurrentNote,
+	CurrentNoteResponse,
+	Highlight,
+	NoteMusicSearchResult,
+	NoteMusicTrack,
+	StoryAccount,
+	StoryFeedPost,
+	StoryFeedPostReference,
+} from "instagram-api-safe-contracts";
 import { z } from "zod";
 import { StoryError } from "../stories/errors.js";
 import type { StoryMedia } from "../stories/media.js";
@@ -228,11 +238,23 @@ export class InstagramHttpClient {
 			try {
 				data = object(parseJson(raw));
 			} catch {
-				// 認証値を含まない応答先頭だけを残し、応答形式の変化を調査できるようにする。
-				throw new StoryError(
-					"CATALOG_STALE",
-					`Instagramの応答形式を確認できません: HTTP ${response.status} ${raw.slice(0, 200)}`,
-				);
+				const firstLine = raw.trim().split(/\r?\n/)[0] ?? "";
+				if (endpoint === "/graphql/query" && firstLine.startsWith("{")) {
+					try {
+						data = object(parseJson(firstLine));
+					} catch {
+						throw new StoryError(
+							"CATALOG_STALE",
+							`Instagramの応答形式を確認できません: HTTP ${response.status} ${raw.slice(0, 200)}`,
+						);
+					}
+				} else {
+					// 認証値を含まない応答先頭だけを残し、応答形式の変化を調査できるようにする。
+					throw new StoryError(
+						"CATALOG_STALE",
+						`Instagramの応答形式を確認できません: HTTP ${response.status} ${raw.slice(0, 200)}`,
+					);
+				}
 			}
 			if (data.challenge || data.message === "challenge_required" || data.message === "checkpoint_required") {
 				this.#options.onSessionError?.("challenge_required");
@@ -912,6 +934,324 @@ export class InstagramHttpClient {
 				throw new StoryError("PUBLICATION_UNKNOWN", "公開後の元投稿リンクを確認できません。再送しません", pk);
 		}
 		return { mediaId: pk, commentId };
+	}
+	async #mobileGraphql(
+		friendlyName: string,
+		rootFieldName: string,
+		clientDocId: string,
+		variables: Json,
+		signal: AbortSignal,
+		extraHeaders: Record<string, string> = {},
+	): Promise<Json> {
+		return this.#json(
+			"i.instagram.com",
+			"/graphql/query",
+			signal,
+			new URLSearchParams({
+				client_doc_id: clientDocId,
+				method: "post",
+				pretty: "false",
+				format: "json",
+				server_timestamps: "true",
+				fb_api_req_friendly_name: friendlyName,
+				variables: JSON.stringify(variables),
+				enable_canonical_naming: "true",
+				enable_canonical_variable_overrides: "true",
+				enable_canonical_naming_ambiguous_type_prefixing: "true",
+				locale: "en_US",
+			}),
+			{
+				"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+				"X-FB-Friendly-Name": friendlyName,
+				"X-Root-Field-Name": rootFieldName,
+				"X-Client-Doc-Id": clientDocId,
+				...extraHeaders,
+			},
+			"json",
+			true,
+		);
+	}
+	#extractTracks(items: unknown, alacornSessionId: string | null, browseSessionId: string | null): NoteMusicTrack[] {
+		if (!Array.isArray(items)) return [];
+		const rawTracks: Json[] = [];
+		for (const entry of items) {
+			const item = object(entry);
+			if (item.track && typeof item.track === "object") rawTracks.push(object(item.track));
+			const previewItems = object(item.playlist).preview_items;
+			if (Array.isArray(previewItems)) {
+				for (const preview of previewItems) {
+					const previewObj = object(preview);
+					if (previewObj.track && typeof previewObj.track === "object") rawTracks.push(object(previewObj.track));
+				}
+			}
+		}
+		const seen = new Set<string>();
+		const tracks: NoteMusicTrack[] = [];
+		for (const track of rawTracks) {
+			const audioAssetId = numericId(track.audio_asset_id ?? track.id);
+			const audioClusterId = numericId(track.audio_cluster_id);
+			if (!audioAssetId || !audioClusterId || seen.has(audioAssetId)) continue;
+			seen.add(audioAssetId);
+			const rawHighlights = Array.isArray(track.highlight_start_times_in_ms) ? track.highlight_start_times_in_ms : [];
+			const highlightStartTimesMs = rawHighlights
+				.filter((value): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
+				.slice(0, 20);
+			const durationMs =
+				typeof track.duration_in_ms === "number" &&
+				Number.isSafeInteger(track.duration_in_ms) &&
+				track.duration_in_ms >= 0
+					? track.duration_in_ms
+					: null;
+			tracks.push({
+				audioAssetId,
+				audioClusterId,
+				title: typeof track.title === "string" ? track.title.slice(0, 300) : "",
+				artist: typeof track.display_artist === "string" ? track.display_artist.slice(0, 300) : "",
+				durationMs,
+				highlightStartTimesMs,
+				alacornSessionId,
+				browseSessionId,
+			});
+			if (tracks.length >= 100) break;
+		}
+		return tracks;
+	}
+	#extractNoteMusic(noteDict: Json): CurrentNote["music"] {
+		const musicInfo = object(object(object(noteDict.note_response_info).music_note_response_info).music_info);
+		const asset = object(musicInfo.music_asset_info);
+		const consumption = object(musicInfo.music_consumption_info);
+		const audioAssetId = numericId(asset.audio_asset_id ?? asset.id);
+		const audioClusterId = numericId(asset.audio_cluster_id);
+		if (!audioAssetId || !audioClusterId) return null;
+		const startTimeMs =
+			typeof consumption.audio_asset_start_time_in_ms === "number" &&
+			Number.isSafeInteger(consumption.audio_asset_start_time_in_ms) &&
+			consumption.audio_asset_start_time_in_ms >= 0
+				? consumption.audio_asset_start_time_in_ms
+				: null;
+		const durationMs =
+			typeof consumption.overlap_duration_in_ms === "number" &&
+			Number.isSafeInteger(consumption.overlap_duration_in_ms) &&
+			consumption.overlap_duration_in_ms >= 0
+				? consumption.overlap_duration_in_ms
+				: null;
+		return {
+			audioAssetId,
+			audioClusterId,
+			title: typeof asset.title === "string" ? asset.title.slice(0, 300) : null,
+			artist: typeof asset.display_artist === "string" ? asset.display_artist.slice(0, 300) : null,
+			startTimeMs,
+			durationMs,
+		};
+	}
+	async getOwnNote(signal: AbortSignal): Promise<CurrentNoteResponse> {
+		const account = await this.getMobileAccount(signal);
+		const data = await this.#mobileGraphql(
+			"InboxTrayRequest",
+			"xdt_get_inbox_tray_items",
+			"26838444193647008103482058049",
+			{
+				should_fetch_friend_map_user: true,
+				should_fetch_friend_map_entrypoint: false,
+				should_fetch_comment_info: false,
+				request: {
+					include_quicksnap_pog: false,
+					include_friend_map_pog: false,
+					inbox_tray_item_ids_on_client: [],
+				},
+				is_saved_media_on_map_enabled: false,
+				is_location_likes_v2_enabled: true,
+			},
+			signal,
+			{ Priority: "u=3, i" },
+		);
+		const root = object(data.data);
+		const tray = Object.values(root)
+			.map(object)
+			.find((payload) => Array.isArray(payload.inbox_tray_items));
+		if (!tray || !Array.isArray(tray.inbox_tray_items))
+			throw new StoryError("CATALOG_STALE", "ノート一覧の応答形式を確認できません");
+		for (const rawItem of tray.inbox_tray_items) {
+			const item = object(rawItem);
+			const noteDict = object(item.note_dict);
+			if (Object.keys(noteDict).length === 0) continue;
+			const author = object(noteDict.author);
+			const pogUsers = Array.isArray(object(item.pog_info).pog_users)
+				? (object(item.pog_info).pog_users as unknown[])
+				: [];
+			const authorId =
+				numericId(noteDict.author_id) ??
+				numericId(author.pk ?? author.id) ??
+				numericId(object(pogUsers[0]).pk ?? object(pogUsers[0]).id);
+			if (authorId !== account.id) continue;
+			const id = numericId(noteDict.note_id ?? noteDict.id ?? item.inbox_tray_item_id ?? item.id);
+			if (!id) throw new StoryError("CATALOG_STALE", "自分のノートIDを確認できません");
+			const text = typeof noteDict.text === "string" ? noteDict.text.slice(0, 200) : "";
+			const createdRaw = Number(noteDict["1lcreated_at"] ?? noteDict.created_at ?? 0);
+			const expiresRaw = Number(
+				noteDict["1lexpires_at"] ?? noteDict.expires_at ?? (createdRaw > 0 ? createdRaw + 86400 : 0),
+			);
+			const createdAt =
+				Number.isFinite(createdRaw) && createdRaw > 0 ? new Date(createdRaw * 1000).toISOString() : null;
+			const expiresAt =
+				Number.isFinite(expiresRaw) && expiresRaw > 0 ? new Date(expiresRaw * 1000).toISOString() : null;
+			return {
+				account,
+				note: {
+					id,
+					audience: Number(noteDict.audience) === 1 ? "close_friends" : "all",
+					noteStyle:
+						typeof noteDict.note_style === "number" &&
+						Number.isSafeInteger(noteDict.note_style) &&
+						noteDict.note_style >= 0
+							? noteDict.note_style
+							: 0,
+					hasText: text.length > 0,
+					text,
+					createdAt,
+					expiresAt,
+					music: this.#extractNoteMusic(noteDict),
+				},
+			};
+		}
+		return { account, note: null };
+	}
+	async #notesAudioBrowser(signal: AbortSignal): Promise<Json> {
+		if (!this.#session.mobile) await this.#mobileHeaders();
+		return this.#json(
+			"i.instagram.com",
+			"/api/v1/music/notes_audio_browser/",
+			signal,
+			new URLSearchParams({
+				product: "music_notes",
+				_uuid: this.#session.mobile?.uuid ?? "",
+			}),
+			{},
+			"json",
+			true,
+		);
+	}
+	async searchNoteMusic(query: string | undefined, signal: AbortSignal): Promise<NoteMusicSearchResult> {
+		const account = await this.getMobileAccount(signal);
+		if (!this.#session.mobile) await this.#mobileHeaders();
+		const trimmed = query?.trim() || "";
+		if (!trimmed) {
+			const data = await this.#notesAudioBrowser(signal);
+			const alacornSessionId =
+				typeof data.alacorn_session_id === "string" && data.alacorn_session_id ? data.alacorn_session_id : null;
+			return {
+				account,
+				query: null,
+				alacornSessionId,
+				browseSessionId: null,
+				tracks: this.#extractTracks(data.items, alacornSessionId, null),
+			};
+		}
+		const browseSessionId = randomUUID();
+		const searchSessionId = randomUUID();
+		const data = await this.#json(
+			"i.instagram.com",
+			"/api/v1/music/search_v2/",
+			signal,
+			new URLSearchParams({
+				from_typeahead: "false",
+				search_session_id: searchSessionId,
+				product: "music_notes",
+				q: trimmed,
+				_uuid: this.#session.mobile?.uuid ?? "",
+				browse_session_id: browseSessionId,
+			}),
+			{},
+			"json",
+			true,
+		);
+		const alacornSessionId =
+			typeof data.alacorn_session_id === "string" && data.alacorn_session_id ? data.alacorn_session_id : null;
+		return {
+			account,
+			query: trimmed,
+			alacornSessionId,
+			browseSessionId,
+			tracks: this.#extractTracks(data.items, alacornSessionId, browseSessionId),
+		};
+	}
+	async createNote(
+		account: StoryAccount,
+		input: CreateNoteInput,
+		beforePublish: () => Promise<void>,
+		signal: AbortSignal,
+	): Promise<{ noteId: string }> {
+		const current = await this.getMobileAccount(signal);
+		if (current.id !== account.id || current.username !== account.username)
+			throw new StoryError("ACCOUNT_CHANGED", "ノート投稿先のアカウントが一致しません");
+		const audienceValue = input.audience === "close_friends" ? 1 : 0;
+		const noteCreateParams: Json = {
+			text: input.text,
+			note_style: input.music ? 1 : 0,
+		};
+		if (input.music) {
+			let alacornSessionId = input.music.alacornSessionId;
+			if (!alacornSessionId) {
+				const browserData = await this.#notesAudioBrowser(signal);
+				if (typeof browserData.alacorn_session_id === "string" && browserData.alacorn_session_id)
+					alacornSessionId = browserData.alacorn_session_id;
+			}
+			if (!alacornSessionId)
+				throw new StoryError("CATALOG_STALE", "ノート音楽セッションIDを取得できないため投稿しません");
+			noteCreateParams.note_create_info = {
+				music_note_create_info: {
+					start_time: input.music.startTimeMs,
+					is_reshare_eligible: false,
+					selected_lyrics: null,
+					audio_asset_id: input.music.audioAssetId,
+					duration: input.music.durationMs,
+					original_note_id: null,
+					original_author_id: null,
+					audio_cluster_id: input.music.audioClusterId,
+					browse_session_id: input.music.browseSessionId ?? randomUUID(),
+					alacorn_session_id: alacornSessionId,
+				},
+			};
+		}
+		await beforePublish();
+		const data = await this.#mobileGraphql(
+			"CreateInboxTrayItemRequest",
+			"xdt_create_inbox_tray_item",
+			"3510400299951610199199089856",
+			{
+				should_fetch_content_note_stack_video_info: false,
+				request: {
+					inbox_tray_item_type: "note",
+					audience: audienceValue,
+					additional_params: {
+						note_create_params: noteCreateParams,
+					},
+				},
+			},
+			signal,
+			{ "X-GraphQL-Client-Library": "pando" },
+		);
+		const root = object(data.data);
+		const created = Object.values(root)
+			.map(object)
+			.find((payload) => payload.success === true && typeof payload.inbox_tray_item === "object");
+		const item = object(created?.inbox_tray_item);
+		const noteDict = object(item.note_dict);
+		const noteId = numericId(noteDict.note_id ?? noteDict.id ?? item.inbox_tray_item_id ?? item.id);
+		const authorId = numericId(noteDict.author_id ?? object(noteDict.author).pk ?? object(noteDict.author).id);
+		const returnedMusic = this.#extractNoteMusic(noteDict);
+		if (
+			!noteId ||
+			(authorId !== null && authorId !== account.id) ||
+			(noteDict.audience !== undefined && Number(noteDict.audience) !== audienceValue) ||
+			(noteDict.note_style !== undefined && Number(noteDict.note_style) !== (input.music ? 1 : 0)) ||
+			(input.music &&
+				returnedMusic !== null &&
+				(returnedMusic.audioAssetId !== input.music.audioAssetId ||
+					returnedMusic.audioClusterId !== input.music.audioClusterId))
+		)
+			throw new StoryError("PUBLICATION_UNKNOWN", "ノート投稿の応答を照合できません。再送しません");
+		return { noteId };
 	}
 	close() {
 		this.#closed = true;

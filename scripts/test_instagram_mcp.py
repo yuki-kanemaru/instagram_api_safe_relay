@@ -192,12 +192,51 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_schema_marks_writes_and_hides_raw_proxy(self):
         tools = {tool.name: tool for tool in await server.mcp.list_tools()}
-        self.assertEqual(len(tools), 8)
+        self.assertEqual(len(tools), 13)
         self.assertTrue(tools["instagram_accounts"].annotations.readOnlyHint)
+        self.assertTrue(tools["instagram_notes_current"].annotations.readOnlyHint)
+        self.assertTrue(tools["instagram_notes_music_search"].annotations.readOnlyHint)
+        self.assertTrue(tools["instagram_note_status"].annotations.readOnlyHint)
         self.assertFalse(tools["instagram_publish_operation"].annotations.readOnlyHint)
+        self.assertFalse(tools["instagram_create_note"].annotations.readOnlyHint)
         self.assertIn("expected_audience", tools["instagram_publish_operation"].inputSchema["required"])
         self.assertIsNotNone(tools["instagram_status"].outputSchema)
         self.assertNotIn("request", tools)
+
+    async def test_note_tools_validate_and_post_with_music(self):
+        with patch.object(server, "_profile", return_value="account1"), patch.object(server, "_request") as api:
+            with self.assertRaises(ToolError):
+                await server.instagram_create_note(text="   ")
+            with self.assertRaises(ToolError):
+                await server.instagram_create_note(text="a" * 61)
+            with self.assertRaises(ToolError):
+                await server.instagram_create_note(text="ok", audio_asset_id="123")
+            api.assert_not_called()
+
+        job_id = str(uuid.uuid4())
+        op_id = str(uuid.uuid4())
+        responses = [
+            {"data": {"id": job_id, "state": "queued"}},
+            {"data": {"id": job_id, "state": "published", "noteId": "5555"}},
+        ]
+        with patch.object(server, "_profile", return_value="account1"), \
+                patch.object(server, "_request", side_effect=responses) as api, \
+                patch.object(server.asyncio, "sleep", new_callable=AsyncMock):
+            res = await server.instagram_create_note(
+                text="作業中",
+                audience="close_friends",
+                audio_asset_id="111",
+                audio_cluster_id="222",
+                start_time_ms=10000,
+                duration_ms=30000,
+                operation_id=op_id,
+            )
+        self.assertEqual(res["operationId"], op_id)
+        self.assertEqual(res["job"]["state"], "published")
+        self.assertEqual(api.call_args_list[0].args[0], "v1/notes")
+        self.assertEqual(api.call_args_list[0].args[2], op_id)
+        self.assertEqual(api.call_args_list[0].args[3]["music"]["audioAssetId"], "111")
+        self.assertEqual(api.call_args_list[0].args[3]["music"]["audioClusterId"], "222")
 
     async def test_stdio_child_receives_eof_without_consuming_protocol(self):
         # MCPの実際の標準入力パイプを子Pythonへ継承しないことを確認する。
@@ -233,7 +272,7 @@ async def stdio_check(live=False):
         async with ClientSession(reader, writer) as session:
             await session.initialize()
             tools = await session.list_tools()
-            assert len(tools.tools) == 8
+            assert len(tools.tools) == 13
             rejected = await session.call_tool("instagram_publish_operation", {
                 "operation_id": "invalid-id", "expected_account_id": "0", "expected_audience": "all"})
             assert rejected.isError

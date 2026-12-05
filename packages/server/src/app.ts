@@ -11,6 +11,8 @@ import { DmError, dmStatus } from "./direct/errors.js";
 import type { DmService } from "./direct/service.js";
 import { mountHighlightRoutes } from "./highlights/routes.js";
 import type { HighlightService } from "./highlights/service.js";
+import { mountNoteRoutes } from "./notes/routes.js";
+import type { NoteService } from "./notes/service.js";
 import { StoryError, storyStatus } from "./stories/errors.js";
 import type { StoryService } from "./stories/service.js";
 import { mountMentionRoutes } from "./story-mentions/routes.js";
@@ -29,6 +31,7 @@ type CreateAppOptions = {
 	direct?: DmService;
 	storyMentions?: MentionService;
 	highlights?: HighlightService;
+	notes?: NoteService;
 };
 
 const statusByCode: Record<RelayErrorCode, 400 | 401 | 403 | 404 | 409 | 429 | 502 | 503> = {
@@ -74,6 +77,7 @@ export const createApp = ({
 	direct,
 	storyMentions,
 	highlights,
+	notes,
 }: CreateAppOptions) => {
 	const app = new Hono();
 	const queues = new Map(profiles.map((profile) => [profile.name, new SerialQueue()]));
@@ -165,6 +169,7 @@ export const createApp = ({
 	mountAccountRoutes(app, accounts);
 	mountMentionRoutes(app, storyMentions, (name) => resolveProfile(name)?.name);
 	mountHighlightRoutes(app, highlights, (name) => resolveProfile(name)?.name);
+	mountNoteRoutes(app, notes, (name) => resolveProfile(name)?.name);
 	const run = async <TName extends OperationName>(c: Context, operation: TName, rawInput: unknown) => {
 		let input: OperationInputMap[TName];
 		try {

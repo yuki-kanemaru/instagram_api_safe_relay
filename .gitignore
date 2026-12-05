@@ -13,6 +13,7 @@ outputs/
 story_data/
 story_mention_data/
 dm_data/
+note_data/
 .playwright-cli/
 __pycache__/
 *.pyc

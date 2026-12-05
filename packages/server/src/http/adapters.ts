@@ -4,6 +4,8 @@ import fs from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import type { HighlightBrowser } from "../highlights/browser.js";
+import type { NoteClient } from "../notes/client.js";
+import { NoteError } from "../notes/errors.js";
 import type { StoryPublisher } from "../stories/browser.js";
 import { StoryError } from "../stories/errors.js";
 import type { StoryMedia } from "../stories/media.js";
@@ -159,6 +161,77 @@ export const createHttpHighlights = async (
 				details = `targetPresent=${targetPresent}, missingCount=${missingCount}, expectedCount=${expectedCount}, actualCount=${after.length}`;
 			}
 			throw new StoryError("PUBLICATION_UNKNOWN", `登録後の選択を確認できません。再登録しません (${details})`);
+		},
+		close: async () => {
+			closed = true;
+		},
+	};
+};
+
+const mapNoteError = (error: unknown): never => {
+	if (error instanceof NoteError) throw error;
+	if (error instanceof StoryError) {
+		if (error.code === "FEED_SHARE_UNAVAILABLE")
+			throw new NoteError("SESSION_NOT_READY", "モバイルAPIで保存済みセッションを利用できません");
+		switch (error.code) {
+			case "INVALID_INPUT":
+			case "UNKNOWN_PROFILE":
+			case "SESSION_NOT_READY":
+			case "ACCOUNT_CHANGED":
+			case "CATALOG_STALE":
+			case "IDEMPOTENCY_CONFLICT":
+			case "PUBLICATION_UNKNOWN":
+			case "INTERRUPTED":
+			case "STORAGE_UNAVAILABLE":
+			case "NOT_FOUND":
+				throw new NoteError(error.code, error.message);
+			default:
+				throw new NoteError("CATALOG_STALE", error.message);
+		}
+	}
+	throw new NoteError("CATALOG_STALE", "ノート操作の結果を確認できません");
+};
+
+export const createHttpNotes = async (client: InstagramHttpClient, signal: AbortSignal): Promise<NoteClient> => {
+	let closed = false;
+	let publishAttempted = false;
+	const check = () => {
+		if (closed || signal.aborted) throw new NoteError("INTERRUPTED", "ノート操作を中断しました");
+	};
+	return {
+		getAccount: async () => {
+			check();
+			try {
+				return await client.getMobileAccount(signal);
+			} catch (error) {
+				return mapNoteError(error);
+			}
+		},
+		current: async () => {
+			check();
+			try {
+				return await client.getOwnNote(signal);
+			} catch (error) {
+				return mapNoteError(error);
+			}
+		},
+		searchMusic: async (query) => {
+			check();
+			try {
+				return await client.searchNoteMusic(query, signal);
+			} catch (error) {
+				return mapNoteError(error);
+			}
+		},
+		publish: async (account, input, beforePublish) => {
+			check();
+			if (publishAttempted) throw new NoteError("PUBLICATION_UNKNOWN", "ノート投稿は再送しません");
+			publishAttempted = true;
+			try {
+				return await client.createNote(account, input, beforePublish, signal);
+			} catch (error) {
+				return mapNoteError(error);
+			}
 		},
 		close: async () => {
 			closed = true;

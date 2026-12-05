@@ -67,6 +67,13 @@ export const settingsSchema = z
 				operationTimeoutMs: z.number().int().min(30000).max(300000).default(60000),
 			})
 			.default({ enabled: false, stateDir: "./dm_data", operationTimeoutMs: 60000 }),
+		notes: z
+			.strictObject({
+				enabled: z.boolean().default(false),
+				stateDir: z.string().min(1).default("./note_data"),
+				operationTimeoutMs: z.number().int().min(30000).max(300000).default(60000),
+			})
+			.default({ enabled: false, stateDir: "./note_data", operationTimeoutMs: 60000 }),
 		stories: z
 			.strictObject({
 				enabled: z.boolean().default(false),

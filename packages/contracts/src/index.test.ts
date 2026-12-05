@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	createNoteInputSchema,
 	getOperationHttpPath,
 	getPublicProfileInputSchema,
 	listPublicProfileMediaInputSchema,
@@ -16,9 +17,7 @@ describe("入力契約", () => {
 
 describe("HTTP パス", () => {
 	it("識別子を URL エンコードして対応する公開パスを返す", () => {
-		expect(getOperationHttpPath("getPublicMedia", { shortcode: "Ab_c-1" })).toBe(
-		"/v1/media/Ab_c-1",
-	);
+		expect(getOperationHttpPath("getPublicMedia", { shortcode: "Ab_c-1" })).toBe("/v1/media/Ab_c-1");
 	});
 });
 
@@ -31,5 +30,37 @@ describe("公開性の境界", () => {
 		};
 		expect(() => mapVerifiedPublic({ visibility: "private" }, convert)).toThrow(PublicAccessError);
 		expect(converted).toBe(false);
+	});
+});
+
+describe("ノート入力契約", () => {
+	it("テキストのみ・曲のみ・テキスト＋曲を受理し、両方空と61文字以上を拒否する", () => {
+		expect(createNoteInputSchema.parse({ text: "今日はいい天気" })).toEqual({
+			text: "今日はいい天気",
+			audience: "all",
+		});
+		expect(
+			createNoteInputSchema.parse({
+				audience: "close_friends",
+				music: { audioAssetId: "12345", audioClusterId: "67890" },
+			}),
+		).toEqual({
+			text: "",
+			audience: "close_friends",
+			music: {
+				audioAssetId: "12345",
+				audioClusterId: "67890",
+				startTimeMs: 0,
+				durationMs: 30000,
+			},
+		});
+		expect(() => createNoteInputSchema.parse({ text: "   " })).toThrow();
+		expect(() => createNoteInputSchema.parse({ text: "a".repeat(61) })).toThrow();
+		expect(() =>
+			createNoteInputSchema.parse({
+				text: "ok",
+				music: { audioAssetId: "abc", audioClusterId: "67890" },
+			}),
+		).toThrow();
 	});
 });

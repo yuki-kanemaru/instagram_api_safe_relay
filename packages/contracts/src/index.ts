@@ -1,6 +1,8 @@
 import { z } from "zod";
-export * from "./stories.js";
+
 export * from "./highlights.js";
+export * from "./notes.js";
+export * from "./stories.js";
 
 /** リレーが提供する、公開情報のみを扱う操作名。 */
 export const operationNames = [

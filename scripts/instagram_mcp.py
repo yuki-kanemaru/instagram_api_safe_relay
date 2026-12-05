@@ -419,5 +419,95 @@ async def instagram_resume_highlight(operation_id: str) -> dict[str, Any]:
         return await _run(_command(data, operation_id, highlight_only=True), operation_id)
 
 
+@mcp.tool(annotations=READ)
+def instagram_notes_current(profile: str | None = None) -> dict[str, Any]:
+    """現在の自分のノートと実アカウントを照合して返す。投稿や変更はしない。"""
+    return _request("v1/notes/current", _profile(profile))["data"]
+
+
+@mcp.tool(annotations=READ)
+def instagram_notes_music_search(query: str | None = None, profile: str | None = None) -> dict[str, Any]:
+    """ノートに追加できる曲を検索する。query省略時はおすすめ候補を返す。"""
+    trimmed = (query or "").strip()
+    if len(trimmed) > 120:
+        raise ToolError("検索クエリは120文字以内で指定してください")
+    endpoint = "v1/notes/music"
+    if trimmed:
+        endpoint += "?" + urllib.parse.urlencode({"q": trimmed})
+    return _request(endpoint, _profile(profile))["data"]
+
+
+@mcp.tool(annotations=WRITE)
+async def instagram_create_note(
+    text: str = "",
+    audience: Audience = "all",
+    audio_asset_id: str | None = None,
+    audio_cluster_id: str | None = None,
+    start_time_ms: int = 0,
+    duration_ms: int = 30000,
+    browse_session_id: str | None = None,
+    alacorn_session_id: str | None = None,
+    profile: str | None = None,
+    operation_id: str | None = None,
+) -> dict[str, Any]:
+    """ユーザーの明示的な依頼に基づき、ノート（テキストまたは曲付き）を投稿する。
+
+    曲を追加する場合は audio_asset_id と audio_cluster_id の両方を指定する。
+    結果不明・処理中は同じ operation_id / job_id で状態照会のみ行い、新IDで再投稿しない。
+    """
+    if len(text) > 60:
+        raise ToolError("ノート本文は60文字以内で指定してください")
+    has_music = bool(audio_asset_id or audio_cluster_id)
+    if has_music:
+        if not (audio_asset_id and audio_cluster_id and audio_asset_id.isdecimal() and audio_cluster_id.isdecimal()):
+            raise ToolError("曲を追加する場合は数値のaudio_asset_idとaudio_cluster_idの両方が必要です")
+        if start_time_ms < 0 or start_time_ms > 3_600_000:
+            raise ToolError("start_time_msは0から3600000の整数で指定してください")
+        if duration_ms < 1000 or duration_ms > 60000:
+            raise ToolError("duration_msは1000から60000の整数で指定してください")
+        if browse_session_id:
+            try:
+                browse_session_id = str(uuid.UUID(browse_session_id))
+            except (ValueError, TypeError, AttributeError):
+                raise ToolError("browse_session_idはUUID形式で指定してください") from None
+    elif not text.strip():
+        raise ToolError("曲を指定しない場合はノート本文が必要です")
+    key = str(uuid.UUID(operation_id)) if operation_id else str(uuid.uuid4())
+    selected = await asyncio.to_thread(_profile, profile)
+    payload: dict[str, Any] = {"text": text, "audience": audience}
+    if has_music:
+        music_payload: dict[str, Any] = {
+            "audioAssetId": audio_asset_id,
+            "audioClusterId": audio_cluster_id,
+            "startTimeMs": start_time_ms,
+            "durationMs": duration_ms,
+        }
+        if browse_session_id:
+            music_payload["browseSessionId"] = browse_session_id
+        if alacorn_session_id:
+            music_payload["alacornSessionId"] = alacorn_session_id
+        payload["music"] = music_payload
+    job = (await asyncio.to_thread(_request, "v1/notes", selected, key, payload))["data"]
+    job_id = job.get("id")
+    if not job_id:
+        return {"operationId": key, "job": job}
+    for _ in range(30):
+        if job.get("state") not in {"queued", "publishing"}:
+            break
+        await asyncio.sleep(1)
+        job = (await asyncio.to_thread(_request, "v1/notes/" + str(uuid.UUID(job_id)), selected))["data"]
+    return {"operationId": key, "job": job}
+
+
+@mcp.tool(annotations=READ)
+def instagram_note_status(job_id: str, profile: str | None = None) -> dict[str, Any]:
+    """ノート投稿ジョブの最新状態を取得する。再投稿は行わない。"""
+    try:
+        normalized = str(uuid.UUID(job_id))
+    except (ValueError, TypeError, AttributeError):
+        raise ToolError("job_idはUUIDで指定してください") from None
+    return _request("v1/notes/" + normalized, _profile(profile))["data"]
+
+
 if __name__ == "__main__":
     mcp.run(transport="stdio")
