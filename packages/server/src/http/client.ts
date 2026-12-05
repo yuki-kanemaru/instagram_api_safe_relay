@@ -1148,19 +1148,14 @@ export class InstagramHttpClient {
 			};
 		}
 		const browseSessionId = randomUUID();
-		const searchSessionId = randomUUID();
 		const data = await this.#json(
 			"i.instagram.com",
-			"/api/v1/music/search_v2/",
-			signal,
-			new URLSearchParams({
-				from_typeahead: "false",
-				search_session_id: searchSessionId,
-				product: "music_notes",
-				q: trimmed,
-				_uuid: this.#session.mobile?.uuid ?? "",
+			`/api/v1/music/audio_global_search/?${new URLSearchParams({
+				query: trimmed,
 				browse_session_id: browseSessionId,
-			}),
+			})}`,
+			signal,
+			undefined,
 			{},
 			"json",
 			true,

@@ -46,7 +46,15 @@ export class HttpProfileManager {
 					this.#profile.state = state;
 				},
 			});
-			this.#profile.account = await this.#client.getAccount(this.#controller.signal);
+			try {
+				this.#profile.account = await this.#client.getAccount(this.#controller.signal);
+			} catch (error) {
+				if (error instanceof StoryError && error.code === "CATALOG_STALE") {
+					this.#profile.account = await this.#client.getMobileAccount(this.#controller.signal);
+				} else {
+					throw error;
+				}
+			}
 			this.#profile.state = "ready";
 		} catch (error) {
 			this.#profile.lastError = error instanceof StoryError ? error.code : "SESSION_NOT_READY";

@@ -21,7 +21,7 @@
 全エンドポイントで Bearer 認証と（複数プロファイル時は）`x-profile-name` ヘッダーが必要です。
 
 - `GET /v1/notes/current`: 実アカウントを照合し、現在の自分のノート（本文・公開範囲・曲情報）を返します。
-- `GET /v1/notes/music` / `GET /v1/notes/music?q=<検索語>`: ノートに追加可能な曲候補を返します。`q` 省略時はおすすめ候補、`q` 指定時はキーワード検索を行います。署名付き音声URLや生レスポンスは返しません。
+- `GET /v1/notes/music` / `GET /v1/notes/music?q=<検索語>`: ノートに追加可能な曲候補を返します。`q` 省略時はおすすめ候補（`/api/v1/music/notes_audio_browser/`）、`q` 指定時はキーワード検索（`/api/v1/music/audio_global_search/`）を行います。署名付き音声URLや生レスポンスは返しません。
 - `POST /v1/notes`（`Idempotency-Key` 必須、202 Accepted）: ノート投稿ジョブを作成します。
   - `text`: ノート本文（最大60文字。`music` を省略した場合は必須）
   - `audience`: `"all"`（相互フォロワー、既定）または `"close_friends"`（親しい友達）

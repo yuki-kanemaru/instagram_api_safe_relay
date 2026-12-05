@@ -159,7 +159,7 @@ describe("InstagramHttpClient ノート通信", () => {
 					],
 				});
 			}
-			if (url.includes("/api/v1/music/search_v2/")) {
+			if (url.includes("/api/v1/music/audio_global_search/")) {
 				return jsonResponse({
 					status: "ok",
 					alacorn_session_id: "alacorn-search",
@@ -218,7 +218,9 @@ describe("InstagramHttpClient ノート通信", () => {
 			artist: "Singer B",
 		});
 		expect(
-			calls.some((call) => call.url.includes("/api/v1/music/search_v2/") && call.body.includes("product=music_notes")),
+			calls.some(
+				(call) => call.url.includes("/api/v1/music/audio_global_search/") && call.url.includes("query=Search+Hit"),
+			),
 		).toBe(true);
 	});
 
