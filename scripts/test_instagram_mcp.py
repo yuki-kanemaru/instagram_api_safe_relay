@@ -362,7 +362,7 @@ async def stdio_check(live=False):
         async with ClientSession(reader, writer) as session:
             await session.initialize()
             tools = await session.list_tools()
-            assert len(tools.tools) == 19
+            assert len(tools.tools) == 22
             rejected = await session.call_tool("instagram_publish_operation", {
                 "operation_id": "invalid-id", "expected_account_id": "0", "expected_audience": "all"})
             assert rejected.isError
