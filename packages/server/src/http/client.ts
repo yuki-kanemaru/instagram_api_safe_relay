@@ -1248,6 +1248,23 @@ export class InstagramHttpClient {
 		}
 		return { account, note: null };
 	}
+	/** フィード写真用の曲ブラウザー。configure の music_params に必要な alacorn_session_id を得る。 */
+	async #feedAudioBrowser(signal: AbortSignal, browseSessionId: string): Promise<Json> {
+		if (!this.#session.mobile) await this.#mobileHeaders();
+		return this.#json(
+			"i.instagram.com",
+			"/api/v1/music/music_in_feed_audio_browser/",
+			signal,
+			new URLSearchParams({
+				product: "music_in_feed",
+				_uuid: this.#session.mobile?.uuid ?? "",
+				browse_session_id: browseSessionId,
+			}),
+			{},
+			"json",
+			true,
+		);
+	}
 	async #notesAudioBrowser(signal: AbortSignal): Promise<Json> {
 		if (!this.#session.mobile) await this.#mobileHeaders();
 		return this.#json(
@@ -1397,6 +1414,15 @@ export class InstagramHttpClient {
 		const current = await this.getMobileAccount(signal);
 		if (current.id !== account.id || current.username !== account.username)
 			throw new StoryError("ACCOUNT_CHANGED", "モバイルAPIの公開先が一致しません");
+		if (music) {
+			// 曲検索結果のalacornはノート用（music_notes）なので使わず、常にフィード用の曲ブラウザーから取得する。
+			const browseSessionId = music.browseSessionId ?? randomUUID();
+			const browserData = await this.#feedAudioBrowser(signal, browseSessionId);
+			const alacorn = browserData.alacorn_session_id;
+			if (typeof alacorn !== "string" || !alacorn)
+				throw new StoryError("CATALOG_STALE", "フィード音楽セッションIDを取得できないため投稿しません");
+			music = { ...music, browseSessionId, alacornSessionId: alacorn };
+		}
 		const timestamp = String(Math.floor(Date.now() / 1000));
 		const body: Json = {
 			upload_id: uploadId,
@@ -1411,6 +1437,11 @@ export class InstagramHttpClient {
 			client_timestamp: timestamp,
 			camera_session_id: randomUUID(),
 			extra: { source_width: metadata.width, source_height: metadata.height },
+			edits: {
+				crop_original_size: [metadata.width, metadata.height],
+				crop_center: [0, 0],
+				crop_zoom: 1,
+			},
 			device: {
 				manufacturer: "Google",
 				model: "Pixel 8 Pro",
@@ -1439,9 +1470,7 @@ export class InstagramHttpClient {
 				"投稿ID・アカウント・種別の公開結果を確認できません。再送しません",
 				pk ?? undefined,
 			);
-		// 曲を指定したのに応答に曲情報がなければ公開済みでも曲を確認できない。再送せずunknownにする。
-		if (music && extractFeedMusic(media) === null)
-			throw new StoryError("PUBLICATION_UNKNOWN", "music_not_confirmed", pk);
+		// 曲の照合は読み戻し（verifyFeedPost）で行う。configure応答に曲情報が無い版もあるため、ここでは判定しない。
 		return { mediaId: pk };
 	}
 	/** 公開直後の読み戻し。所有者・media_type 1・キャプション一致と、指定した場合は曲IDを照合する。 */
@@ -1540,22 +1569,24 @@ export class InstagramHttpClient {
 	}
 }
 
-// TODO(実機未検証): 以下の定数・形は推測。実機の smoke（scripts/feed-post-live-smoke.ts）で
-// configure/info 応答の構造を保存し、music_params の形と読み戻しフィールドを確定すること。
-export const FEED_MUSIC_PRODUCT = "feed_post_music";
+// music_params の形は instagrapi の photo_upload_with_music（_feed_music_params、2026-05 マージ・実機確認済み）に合わせる。
+// signed_body のJSON内にオブジェクトとして入れる（文字列化しない）。読み戻しフィールドは smoke で確定すること。
+export const FEED_MUSIC_PRODUCT = "music_in_feed";
 
-/** configure に付ける music_params（JSON文字列）。形はここだけで定義し、実機確認後にここを直す。 */
-export const buildFeedMusicParams = (music: FeedMusic): string =>
-	JSON.stringify({
-		audio_asset_id: music.audioAssetId,
-		audio_cluster_id: music.audioClusterId,
-		audio_asset_start_time_in_ms: music.startTimeMs,
-		derived_content_start_time_in_ms: 0,
-		overlap_duration_in_ms: music.durationMs,
-		product: FEED_MUSIC_PRODUCT,
-		...(music.browseSessionId ? { browse_session_id: music.browseSessionId } : {}),
-		...(music.alacornSessionId ? { alacorn_session_id: music.alacornSessionId } : {}),
-	});
+/** configure に付ける music_params。形はここだけで定義する。 */
+export const buildFeedMusicParams = (music: FeedMusic): Json => ({
+	audio_asset_id: music.audioAssetId,
+	audio_cluster_id: music.audioClusterId,
+	audio_asset_start_time_in_ms: music.startTimeMs,
+	derived_content_start_time_in_ms: 0,
+	overlap_duration_in_ms: music.durationMs,
+	browse_session_id: music.browseSessionId ?? null,
+	product: FEED_MUSIC_PRODUCT,
+	song_name: music.title ?? "",
+	artist_name: music.artist ?? "",
+	alacorn_session_id: music.alacornSessionId ?? null,
+	audio_apply_source: 0,
+});
 
 /** メディアから曲のasset/cluster IDを探す。候補フィールドを順に見る（実機未検証）。 */
 export const extractFeedMusic = (item: Json): { audioAssetId: string; audioClusterId: string } | null => {

@@ -6,7 +6,7 @@
 		"enabled": false,
 		"stateDir": "./feed_post_data",
 		"operationTimeoutMs": 300000,
-		"musicVerified": false
+		"musicVerified": true
 	},
 	"followers": {
 		"enabled": false,

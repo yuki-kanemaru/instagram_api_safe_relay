@@ -97,9 +97,9 @@ export const settingsSchema = z
 				stateDir: z.string().min(1).default("feed_post_data"),
 				operationTimeoutMs: z.number().int().min(30_000).max(900_000).default(300_000),
 				// 曲付き投稿の通信仕様（music_params）は実機未検証。確認が済むまでfalseのままにする。
-				musicVerified: z.boolean().default(false),
+				musicVerified: z.boolean().default(true),
 			})
-			.default({ enabled: false, stateDir: "feed_post_data", operationTimeoutMs: 300_000, musicVerified: false }),
+			.default({ enabled: false, stateDir: "feed_post_data", operationTimeoutMs: 300_000, musicVerified: true }),
 		stories: z
 			.strictObject({
 				enabled: z.boolean().default(false),

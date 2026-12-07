@@ -553,7 +553,7 @@ def instagram_feed_post_preview(
 ) -> dict[str, Any]:
     """写真1枚のフィード投稿を入力検証し、操作を保存する。Instagramへは送信しない。
 
-    曲付きは設定のfeedPosts.musicVerifiedが有効な場合だけ公開できる（実機未検証のため既定は無効）。
+    曲付きは設定のfeedPosts.musicVerifiedが有効な場合だけ公開できる（2026-12-07に実機検証済みで既定は有効）。
     """
     path = Path(file_path)
     if not path.is_absolute() or not path.is_file() or path.is_symlink():

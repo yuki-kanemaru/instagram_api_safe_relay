@@ -550,37 +550,59 @@ describe("フィード写真投稿の固定HTTP通信", () => {
 	};
 
 	it("story_接頭辞なしでアップロードし、configureをモバイルAPIへsigned_bodyで送る", async () => {
-		const f = await fixture([ok({ upload_id: "777" }), mobileUser(), configured(musicInfo), mobileUser]);
+		const f = await fixture([
+			ok({ upload_id: "777" }),
+			mobileUser(),
+			ok({ alacorn_session_id: "feed-alacorn" }),
+			configured(musicInfo),
+		]);
 		const client = await f.open();
 		await client.uploadFeedPhoto("777", new Uint8Array([1]), 10, 20, "image/png", signal());
 		const upload = call(f, 0);
 		expect(upload.url).toBe("https://i.instagram.com/rupload_igphoto/777");
 		expect((upload.init?.headers as Record<string, string> | undefined)?.["X-Entity-Name"]).toBe("777");
-		const result = await client.configureFeedPhoto("777", account, "文面", { width: 10, height: 20 }, music, signal());
+		// 曲検索で得たノート用alacornは使わず、フィード用ブラウザーから取り直す。
+		const result = await client.configureFeedPhoto(
+			"777",
+			account,
+			"文面",
+			{ width: 10, height: 20 },
+			{ ...music, alacornSessionId: "note-alacorn", title: "曲", artist: "歌手" },
+			signal(),
+		);
 		expect(result).toEqual({ mediaId: "900" });
-		const configure = call(f, 2);
+		const browser = call(f, 2);
+		expect(browser.url).toBe("https://i.instagram.com/api/v1/music/music_in_feed_audio_browser/");
+		expect(new URLSearchParams(browser.body).get("product")).toBe("music_in_feed");
+		const configure = call(f, 3);
 		expect(configure.url).toBe("https://i.instagram.com/api/v1/media/configure/");
 		const body = signedBody(configure.body);
 		expect(body).toMatchObject({ upload_id: "777", caption: "文面", source_type: "4" });
-		expect(JSON.parse(String(body.music_params))).toMatchObject({
+		expect(body.music_params).toMatchObject({
 			audio_asset_id: "111",
 			audio_cluster_id: "222",
 			audio_asset_start_time_in_ms: 1000,
 			overlap_duration_in_ms: 30000,
+			product: "music_in_feed",
+			song_name: "曲",
+			artist_name: "歌手",
+			alacorn_session_id: "feed-alacorn",
+			browse_session_id: new URLSearchParams(browser.body).get("browse_session_id"),
 		});
+	});
+	it("フィード音楽セッションIDを取得できなければconfigureを送らない", async () => {
+		const f = await fixture([mobileUser(), ok({})]);
+		const client = await f.open();
+		await expect(
+			client.configureFeedPhoto("777", account, "", { width: 10, height: 20 }, music, signal()),
+		).rejects.toMatchObject({ code: "CATALOG_STALE" });
+		expect(f.fetcher).toHaveBeenCalledTimes(2);
 	});
 	it("曲なしではmusic_paramsを送らない", async () => {
 		const f = await fixture([mobileUser(), configured()]);
 		const client = await f.open();
 		await client.configureFeedPhoto("777", account, "", { width: 10, height: 20 }, undefined, signal());
 		expect(signedBody(call(f, 1).body)).not.toHaveProperty("music_params");
-	});
-	it("曲を指定したのに応答に曲情報がなければ、mediaId付きのPUBLICATION_UNKNOWNにする", async () => {
-		const f = await fixture([mobileUser(), configured()]);
-		const client = await f.open();
-		await expect(
-			client.configureFeedPhoto("777", account, "", { width: 10, height: 20 }, music, signal()),
-		).rejects.toMatchObject({ code: "PUBLICATION_UNKNOWN", mediaId: "900", message: "music_not_confirmed" });
 	});
 	it("読み戻しで所有者・種別・キャプション・曲が一致しなければunknownにする", async () => {
 		const verify = async (response: Response, withMusic = true) => {

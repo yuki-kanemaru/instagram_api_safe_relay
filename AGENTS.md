@@ -56,4 +56,4 @@ DMは`packages/server/src/direct/`の別サービスです。既存の4操作・
 
 ## フィード写真投稿の変更
 
-写真1枚のフィード投稿は `packages/server/src/feed-posts/` の別サービスで、設定 `feedPosts.enabled` で有効化します（詳細は `docs/feed-posts.md`）。公開直前の `publishing` を永続化し、以後の不明な結果は `unknown` として再送しません。キャプション本文を台帳・ログ・応答へ保存しません。曲付きは通信仕様が実機未検証のため `feedPosts.musicVerified` が `true` のときだけ受け付け、既定は拒否（`MUSIC_UNVERIFIED`）です。メディア削除（`deleteOwnMedia`）は試験後の片付け専用で、HTTPルート・MCPへ公開しません。実機試験は明示的に依頼された場合だけ行い、通常テストにはモックを使用してください。`feed_post_data/` はコミットしません。
+写真1枚のフィード投稿は `packages/server/src/feed-posts/` の別サービスで、設定 `feedPosts.enabled` で有効化します（詳細は `docs/feed-posts.md`）。公開直前の `publishing` を永続化し、以後の不明な結果は `unknown` として再送しません。キャプション本文を台帳・ログ・応答へ保存しません。曲付きは `feedPosts.musicVerified` が `true` のときだけ受け付けます（2026-12-07に実機検証済みで既定は有効。無効にすると `MUSIC_UNVERIFIED` で拒否）。曲の公開後は読み戻しで曲IDを照合し、一致しなければ `unknown` とします。メディア削除（`deleteOwnMedia`）は試験後の片付け専用で、HTTPルート・MCPへ公開しません。実機試験は明示的に依頼された場合だけ行い、通常テストにはモックを使用してください。`feed_post_data/` はコミットしません。

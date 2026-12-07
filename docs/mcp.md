@@ -55,7 +55,7 @@ codex mcp get instagram
 
 子プロセスには標準入力も `DEVNULL` を指定します。WindowsでMCPの通信パイプを継承すると、子Pythonが起動時に待ち続ける既知の問題があるためです。テストでは実際のstdio MCPから子Pythonを起動し、標準入力がEOFになることを確認します。参考：[公式SDKの不具合報告](https://github.com/modelcontextprotocol/python-sdk/issues/671)。
 
-写真フィード投稿は同じ操作IDをIdempotency-Keyにし、公開直前にpublishingを永続化します。結果不明は再送せず状態を照会します。曲付きは eedPosts.musicVerified が有効な場合だけ公開できます（実機未検証のため既定は無効）。削除はテスト後片付け専用で、MCPには出しません。詳細は [feed-posts.md](feed-posts.md) です。
+写真フィード投稿は同じ操作IDをIdempotency-Keyにし、公開直前にpublishingを永続化します。結果不明は再送せず状態を照会します。曲付きは `feedPosts.musicVerified` が有効な場合だけ公開できます（2026-12-07に実機検証済みで既定は有効）。削除はテスト後片付け専用で、MCPには出しません。詳細は [feed-posts.md](feed-posts.md) です。
 
 DM、削除、任意URLの転送、任意GraphQL、ログイン・2FAの自動化は提供しません。
 

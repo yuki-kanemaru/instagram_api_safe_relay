@@ -3,7 +3,7 @@
 // 投稿後は同じmediaIdを必ず削除して後片付けする（unknownでもmediaIdが分かれば削除のみ行う）。
 import fs from "node:fs/promises";
 import path from "node:path";
-import { InstagramHttpClient } from "../packages/server/src/http/client.ts";
+import { extractFeedMusic, InstagramHttpClient } from "../packages/server/src/http/client.ts";
 
 const required = (name: string): string => {
 	const value = process.env[name];
@@ -24,7 +24,8 @@ const sessionFile = required("INSTAGRAM_SMOKE_SESSION_FILE");
 const imagePath = required("INSTAGRAM_SMOKE_IMAGE");
 const musicQuery = process.env.INSTAGRAM_SMOKE_MUSIC_QUERY;
 const caption = process.env.INSTAGRAM_SMOKE_CAPTION ?? "relay smoke test";
-const outDir = path.resolve("work/feed-post-smoke");
+// pnpm --filter 経由では cwd が packages/server になるため、スクリプト位置からリポジトリ直下を求める。
+const outDir = path.resolve(import.meta.dirname, "..", "work", "feed-post-smoke");
 await fs.mkdir(outDir, { recursive: true });
 
 const client = await InstagramHttpClient.open(sessionFile);
@@ -47,6 +48,8 @@ try {
 			audioClusterId: track.audioClusterId,
 			startTimeMs: track.highlightStartTimesMs[0] ?? 0,
 			durationMs: 30_000,
+			title: track.title,
+			artist: track.artist,
 			...(search.browseSessionId ? { browseSessionId: search.browseSessionId } : {}),
 			...(search.alacornSessionId ? { alacornSessionId: search.alacornSessionId } : {}),
 		};
@@ -74,6 +77,9 @@ try {
 		result.mediaId = mediaId;
 		await client.verifyFeedPost(mediaId, account, caption, music, signal, (stage, raw) => {
 			structures[stage] = keysOf(raw);
+			const item = Array.isArray(raw.items) ? (raw.items[0] as Record<string, unknown>) : {};
+			// 曲IDは公開情報なので値も残す（認証値は含まない）。
+			result.musicFound = extractFeedMusic(item);
 		});
 		result.verified = true;
 	} catch (error) {
