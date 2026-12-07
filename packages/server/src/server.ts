@@ -6,6 +6,8 @@ import { AccountService } from "./accounts/service.js";
 import { createApp } from "./app.js";
 import { DmService } from "./direct/service.js";
 import { DmStore } from "./direct/store.js";
+import { FeedPostService } from "./feed-posts/service.js";
+import { FeedPostStore } from "./feed-posts/store.js";
 import { FollowerService } from "./followers/service.js";
 import { FollowerStore } from "./followers/store.js";
 import { HighlightService } from "./highlights/service.js";
@@ -90,6 +92,20 @@ if (settings.notes.enabled) {
 	await store.open();
 	notes = new NoteService({ settings: settings.notes, profiles, store });
 }
+let feedPosts: FeedPostService | undefined;
+if (settings.feedPosts.enabled && settings.profiles.some((profile) => profile.browser.type === "http")) {
+	const store = new FeedPostStore(settings.feedPosts.stateDir);
+	await store.open();
+	feedPosts = new FeedPostService({
+		settings: settings.feedPosts,
+		allowedMediaDirectories: settings.stories.allowedMediaDirectories,
+		ffprobePath: settings.stories.ffprobePath,
+		profiles,
+		store,
+		onStorageError: (id) =>
+			logger.error({ jobId: id, errorCode: "STORAGE_UNAVAILABLE" }, "フィード投稿台帳の保存に失敗しました"),
+	});
+}
 let followers: FollowerService | undefined;
 if (settings.followers.enabled) {
 	const store = await FollowerStore.open(settings.followers.stateDir);
@@ -109,12 +125,14 @@ const app = createApp({
 	...(highlights ? { highlights } : {}),
 	...(notes ? { notes } : {}),
 	...(followers ? { followers } : {}),
+	...(feedPosts ? { feedPosts } : {}),
 });
 const httpServer = serve({ fetch: app.fetch, hostname: "127.0.0.1", port: settings.port });
 let shuttingDown = false;
 const shutdown = async () => {
 	if (shuttingDown) return;
 	shuttingDown = true;
+	await feedPosts?.close();
 	await followers?.close();
 	await notes?.close();
 	await highlights?.close();

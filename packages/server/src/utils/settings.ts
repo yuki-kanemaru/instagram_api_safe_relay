@@ -91,6 +91,15 @@ export const settingsSchema = z
 				maxPagesPerList: 60,
 				minSyncIntervalSeconds: 300,
 			}),
+		feedPosts: z
+			.strictObject({
+				enabled: z.boolean().default(false),
+				stateDir: z.string().min(1).default("feed_post_data"),
+				operationTimeoutMs: z.number().int().min(30_000).max(900_000).default(300_000),
+				// 曲付き投稿の通信仕様（music_params）は実機未検証。確認が済むまでfalseのままにする。
+				musicVerified: z.boolean().default(false),
+			})
+			.default({ enabled: false, stateDir: "feed_post_data", operationTimeoutMs: 300_000, musicVerified: false }),
 		stories: z
 			.strictObject({
 				enabled: z.boolean().default(false),
@@ -130,6 +139,12 @@ export const settingsSchema = z
 			context.addIssue({
 				code: "custom",
 				message: "HTTPモードはストーリー・ハイライト専用です。DM・メンション受付は無効にしてください",
+			});
+		if (settings.feedPosts.enabled && settings.stories.allowedMediaDirectories.length === 0)
+			context.addIssue({
+				code: "custom",
+				path: ["stories", "allowedMediaDirectories"],
+				message: "フィード投稿には許可ディレクトリ（stories.allowedMediaDirectories）が必要です",
 			});
 		if (!settings.stories.enabled) return;
 		if (settings.stories.allowedMediaDirectories.length === 0) {

@@ -192,7 +192,7 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_schema_marks_writes_and_hides_raw_proxy(self):
         tools = {tool.name: tool for tool in await server.mcp.list_tools()}
-        self.assertEqual(len(tools), 19)
+        self.assertEqual(len(tools), 22)
         self.assertTrue(tools["instagram_accounts"].annotations.readOnlyHint)
         self.assertTrue(tools["instagram_notes_current"].annotations.readOnlyHint)
         self.assertTrue(tools["instagram_notes_music_search"].annotations.readOnlyHint)
@@ -205,6 +205,9 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(tools["instagram_followers_sync"].annotations.readOnlyHint)
         self.assertFalse(tools["instagram_publish_operation"].annotations.readOnlyHint)
         self.assertFalse(tools["instagram_create_note"].annotations.readOnlyHint)
+        self.assertFalse(tools["instagram_publish_feed_post"].annotations.readOnlyHint)
+        self.assertTrue(tools["instagram_feed_post_status"].annotations.readOnlyHint)
+        self.assertNotIn("instagram_delete_media", tools)
         self.assertIn("expected_audience", tools["instagram_publish_operation"].inputSchema["required"])
         self.assertIsNotNone(tools["instagram_status"].outputSchema)
         self.assertNotIn("request", tools)
@@ -293,6 +296,37 @@ class BoundaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(api.call_args_list[0].args[2], op_id)
         self.assertEqual(api.call_args_list[0].args[3]["music"]["audioAssetId"], "111")
         self.assertEqual(api.call_args_list[0].args[3]["music"]["audioClusterId"], "222")
+
+    async def test_feed_post_preview_and_publish(self):
+        image = self.root / "photo.png"
+        image.write_bytes(b"\x89PNG\r\n\x1a\n")
+        with patch.object(server, "_profile", return_value="account1"), patch.object(server, "_request") as api:
+            with self.assertRaises(ToolError):
+                server.instagram_feed_post_preview("relative.png")
+            with self.assertRaises(ToolError):
+                server.instagram_feed_post_preview(str(image), audio_asset_id="1")
+            with self.assertRaises(ToolError):
+                server.instagram_feed_post_preview(str(image), audio_asset_id="1", audio_cluster_id="2", duration_ms=1000)
+            api.assert_not_called()
+        with patch.object(server.relay, "ROOT", self.root), patch.object(server, "_profile", return_value="account1"):
+            preview = server.instagram_feed_post_preview(str(image), caption="本文", audio_asset_id="1", audio_cluster_id="2")
+        self.assertFalse(preview["published"])
+        self.assertNotIn("caption", preview)
+        job_id = str(uuid.uuid4())
+        responses = [
+            {"data": {"id": job_id, "status": "queued"}},
+            {"data": {"id": job_id, "status": "published", "mediaId": "9"}},
+        ]
+        with patch.object(server.relay, "ROOT", self.root), \
+                patch.object(server, "_request", side_effect=responses) as api, \
+                patch.object(server.asyncio, "sleep", new_callable=AsyncMock):
+            res = await server.instagram_publish_feed_post(preview["operationId"])
+        self.assertEqual(res["job"]["status"], "published")
+        self.assertEqual(api.call_args_list[0].args[:3], ("v1/feed-posts", "account1", preview["operationId"]))
+        self.assertEqual(api.call_args_list[0].args[3]["music"]["audioAssetId"], "1")
+        self.assertEqual(api.call_args_list[0].args[3]["caption"], "本文")
+        saved = (self.root / preview["operationId"] / "feed_post.json").read_text(encoding="utf-8")
+        self.assertEqual(json.loads(saved)["caption"], "")
 
     async def test_stdio_child_receives_eof_without_consuming_protocol(self):
         # MCPの実際の標準入力パイプを子Pythonへ継承しないことを確認する。

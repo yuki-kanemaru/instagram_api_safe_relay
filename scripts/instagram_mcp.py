@@ -36,7 +36,7 @@ mcp = FastMCP(
     instructions=(
         "InstagramのURL投稿用MCP。最初にinstagram_statusで接続と選択先を確認する。"
         "プレビューは公開しない。公開はユーザーの明示的な依頼があるときだけ行い、"
-        "プレビューの操作ID・アカウントID・公開範囲をinstagram_publish_operationへ渡す。"
+        "プレビューの操作ID・アカウントID・公開範囲をinstagram_publish_operationへ渡す。写真のフィード投稿はinstagram_feed_post_preview→instagram_publish_feed_postで行い、曲付きは実機確認済みの設定でのみ使える。"
         "親しい友達はclose_friends。曲のコメントはスキルの規則で曲名 / アーティスト名とする。"
         "処理中・成功済み・結果不明は同じ操作IDで状態を確認し、新IDで再投稿しない。"
         "コメント・切り出し・指定ハイライトはプレビュー初回から指定する。"
@@ -428,7 +428,7 @@ def instagram_notes_current(profile: str | None = None) -> dict[str, Any]:
 
 @mcp.tool(annotations=READ)
 def instagram_notes_music_search(query: str | None = None, profile: str | None = None) -> dict[str, Any]:
-    """ノートに追加できる曲を検索する。query省略時はおすすめ候補を返す。"""
+    """ノートやフィード投稿に付けられる曲を検索する（フィード投稿にも使える）。query省略時はおすすめ候補を返す。"""
     trimmed = (query or "").strip()
     if len(trimmed) > 120:
         raise ToolError("検索クエリは120文字以内で指定してください")
@@ -509,6 +509,116 @@ def instagram_note_status(job_id: str, profile: str | None = None) -> dict[str, 
         raise ToolError("job_idはUUIDで指定してください") from None
     return _request("v1/notes/" + normalized, _profile(profile))["data"]
 
+
+def _feed_operation_file(operation_id):
+    return _operation_path(operation_id) / "feed_post.json"
+
+
+def _validate_feed_music(audio_asset_id, audio_cluster_id, start_time_ms, duration_ms, browse_session_id, alacorn_session_id):
+    if not (audio_asset_id or audio_cluster_id):
+        return None
+    if not (audio_asset_id and audio_cluster_id and audio_asset_id.isdecimal() and audio_cluster_id.isdecimal()):
+        raise ToolError("曲を付ける場合は数値のaudio_asset_idとaudio_cluster_idの両方が必要です")
+    if start_time_ms < 0 or start_time_ms > 3_600_000:
+        raise ToolError("start_time_msは0から3600000の整数で指定してください")
+    if duration_ms < 5000 or duration_ms > 90000:
+        raise ToolError("duration_msは5000から90000の整数で指定してください")
+    music: dict[str, Any] = {
+        "audioAssetId": audio_asset_id,
+        "audioClusterId": audio_cluster_id,
+        "startTimeMs": start_time_ms,
+        "durationMs": duration_ms,
+    }
+    if browse_session_id:
+        try:
+            music["browseSessionId"] = str(uuid.UUID(browse_session_id))
+        except (ValueError, TypeError, AttributeError):
+            raise ToolError("browse_session_idはUUID形式で指定してください") from None
+    if alacorn_session_id:
+        music["alacornSessionId"] = alacorn_session_id
+    return music
+
+
+@mcp.tool(annotations=LOCAL)
+def instagram_feed_post_preview(
+    file_path: str,
+    caption: str = "",
+    audio_asset_id: str | None = None,
+    audio_cluster_id: str | None = None,
+    start_time_ms: int = 0,
+    duration_ms: int = 30000,
+    browse_session_id: str | None = None,
+    alacorn_session_id: str | None = None,
+    profile: str | None = None,
+) -> dict[str, Any]:
+    """写真1枚のフィード投稿を入力検証し、操作を保存する。Instagramへは送信しない。
+
+    曲付きは設定のfeedPosts.musicVerifiedが有効な場合だけ公開できる（実機未検証のため既定は無効）。
+    """
+    path = Path(file_path)
+    if not path.is_absolute() or not path.is_file() or path.is_symlink():
+        raise ToolError("file_pathは存在する通常ファイルの絶対パスで指定してください")
+    if path.suffix.lower() not in {".jpg", ".jpeg", ".png"}:
+        raise ToolError("フィード投稿は画像（JPEG/PNG）のみ対応です")
+    if len(caption) > 2200:
+        raise ToolError("キャプションは2200文字以内で指定してください")
+    music = _validate_feed_music(audio_asset_id, audio_cluster_id, start_time_ms, duration_ms,
+                                 browse_session_id, alacorn_session_id)
+    selected = _profile(profile)
+    operation_id = str(uuid.uuid4())
+    directory = _operation_path(operation_id)
+    directory.mkdir(parents=True, exist_ok=False)
+    record = {"profile": selected, "filePath": str(path), "caption": caption, **({"music": music} if music else {})}
+    _feed_operation_file(operation_id).write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+    return {
+        "operationId": operation_id,
+        "profile": selected,
+        "filePath": str(path),
+        "captionLength": len(caption),
+        "music": music,
+        "published": False,
+    }
+
+
+@mcp.tool(annotations=WRITE)
+async def instagram_publish_feed_post(operation_id: str) -> dict[str, Any]:
+    """ユーザーの明示的な依頼があるときだけ、プレビュー済みのフィード投稿を公開する。
+
+    同じoperation_idをIdempotency-Keyとして使う。結果不明・処理中は再送せず、
+    instagram_feed_post_statusで状態を確認する。
+    """
+    try:
+        key = str(uuid.UUID(operation_id))
+    except (ValueError, TypeError, AttributeError):
+        raise ToolError("操作IDはUUIDで指定してください") from None
+    file = _feed_operation_file(key)
+    if not file.is_file() or file.is_symlink() or file.stat().st_size > 1024 * 1024:
+        raise ToolError("保存済みのフィード投稿操作がありません。先にプレビューしてください")
+    record = json.loads(file.read_text(encoding="utf-8"))
+    payload: dict[str, Any] = {"filePath": record["filePath"], "caption": record.get("caption", "")}
+    if record.get("music"):
+        payload["music"] = record["music"]
+    job = (await asyncio.to_thread(_request, "v1/feed-posts", record["profile"], key, payload))["data"]
+    # 送信後の記録にはジョブIDだけを残し、キャプション本文は消す。
+    record["jobId"] = job.get("id")
+    record["caption"] = ""
+    file.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+    for _ in range(60):
+        if job.get("status") not in {"queued", "uploading", "publishing"}:
+            break
+        await asyncio.sleep(1)
+        job = (await asyncio.to_thread(_request, "v1/feed-posts/" + str(uuid.UUID(job["id"])), record["profile"]))["data"]
+    return {"operationId": key, "job": job}
+
+
+@mcp.tool(annotations=READ)
+def instagram_feed_post_status(job_id: str, profile: str | None = None) -> dict[str, Any]:
+    """フィード投稿ジョブの最新状態を取得する。再投稿は行わない。"""
+    try:
+        normalized = str(uuid.UUID(job_id))
+    except (ValueError, TypeError, AttributeError):
+        raise ToolError("job_idはUUIDで指定してください") from None
+    return _request("v1/feed-posts/" + normalized, _profile(profile))["data"]
 
 @mcp.tool(annotations=LOCAL)
 async def instagram_followers_sync(

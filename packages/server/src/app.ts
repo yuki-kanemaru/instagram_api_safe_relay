@@ -9,6 +9,8 @@ import { mountAccountRoutes } from "./accounts/routes.js";
 import type { AccountService } from "./accounts/service.js";
 import { DmError, dmStatus } from "./direct/errors.js";
 import type { DmService } from "./direct/service.js";
+import { mountFeedPostRoutes } from "./feed-posts/routes.js";
+import type { FeedPostService } from "./feed-posts/service.js";
 import { mountFollowerRoutes } from "./followers/routes.js";
 import type { FollowerService } from "./followers/service.js";
 import { mountHighlightRoutes } from "./highlights/routes.js";
@@ -35,6 +37,7 @@ type CreateAppOptions = {
 	highlights?: HighlightService;
 	notes?: NoteService;
 	followers?: FollowerService;
+	feedPosts?: FeedPostService;
 };
 
 const statusByCode: Record<RelayErrorCode, 400 | 401 | 403 | 404 | 409 | 429 | 502 | 503> = {
@@ -82,6 +85,7 @@ export const createApp = ({
 	highlights,
 	notes,
 	followers,
+	feedPosts,
 }: CreateAppOptions) => {
 	const app = new Hono();
 	const queues = new Map(profiles.map((profile) => [profile.name, new SerialQueue()]));
@@ -175,6 +179,7 @@ export const createApp = ({
 	mountHighlightRoutes(app, highlights, (name) => resolveProfile(name)?.name);
 	mountNoteRoutes(app, notes, (name) => resolveProfile(name)?.name);
 	mountFollowerRoutes(app, followers, (name) => resolveProfile(name)?.name);
+	mountFeedPostRoutes(app, feedPosts, (name) => resolveProfile(name)?.name);
 	const run = async <TName extends OperationName>(c: Context, operation: TName, rawInput: unknown) => {
 		let input: OperationInputMap[TName];
 		try {

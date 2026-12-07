@@ -3,6 +3,8 @@ import { createHash, randomInt } from "node:crypto";
 import fs from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
+import type { FeedPostClient } from "../feed-posts/client.js";
+import { FeedPostError } from "../feed-posts/errors.js";
 import type { FollowerClient } from "../followers/client.js";
 import { FollowerError } from "../followers/errors.js";
 import type { HighlightBrowser } from "../highlights/browser.js";
@@ -287,6 +289,112 @@ export const createHttpNotes = async (client: InstagramHttpClient, signal: Abort
 				return await client.createNote(account, input, beforePublish, signal);
 			} catch (error) {
 				return mapNoteError(error);
+			}
+		},
+		close: async () => {
+			closed = true;
+		},
+	};
+};
+
+const feedCodes = new Set<string>([
+	"INVALID_INPUT",
+	"UNKNOWN_PROFILE",
+	"SESSION_NOT_READY",
+	"ACCOUNT_CHANGED",
+	"MEDIA_NOT_ALLOWED",
+	"MEDIA_INVALID",
+	"UPLOAD_FAILED",
+	"PUBLICATION_UNKNOWN",
+	"INTERRUPTED",
+	"STORAGE_UNAVAILABLE",
+	"NOT_FOUND",
+]);
+const mapFeedError = (error: unknown, fallback: "UPLOAD_FAILED" | "PUBLICATION_UNKNOWN"): never => {
+	if (error instanceof FeedPostError) throw error;
+	if (error instanceof StoryError) {
+		const code = error.code === "FEED_SHARE_UNAVAILABLE" ? "SESSION_NOT_READY" : error.code;
+		throw new FeedPostError(
+			feedCodes.has(code) ? (code as FeedPostError["code"]) : fallback,
+			error.message,
+			error.mediaId,
+		);
+	}
+	throw new FeedPostError(fallback, "フィード投稿の結果を確認できません");
+};
+
+/** 写真1枚のフィード投稿。アップロードと公開要求はどちらも1回だけで、再送しない。 */
+export const createHttpFeedPosts = async (
+	client: InstagramHttpClient,
+	signal: AbortSignal,
+	observe?: (stage: "configure" | "info", raw: Record<string, unknown>) => void,
+): Promise<FeedPostClient> => {
+	const uploadId = `${Date.now()}${randomInt(1000, 10000)}`;
+	let uploaded = false;
+	let uploadAttempted = false;
+	let publishAttempted = false;
+	let closed = false;
+	let uploadedMedia: StoryMedia | undefined;
+	const check = () => {
+		if (closed || signal.aborted) throw new FeedPostError("INTERRUPTED", "フィード投稿を中断しました");
+	};
+	return {
+		getAccount: async () => {
+			check();
+			try {
+				return await client.getMobileAccount(signal);
+			} catch (error) {
+				return mapFeedError(error, "UPLOAD_FAILED");
+			}
+		},
+		upload: async (media) => {
+			check();
+			if (uploadAttempted) throw new FeedPostError("UPLOAD_FAILED", "素材のアップロードは再送しません");
+			uploadAttempted = true;
+			if (media.mimeType === "video/mp4") throw new FeedPostError("MEDIA_INVALID", "フィード投稿は画像のみ対応です");
+			const bytes = await fs.readFile(media.assetPath);
+			if (bytes.length !== media.size || createHash("sha256").update(bytes).digest("hex") !== media.sha256)
+				throw new FeedPostError("MEDIA_INVALID", "検証済み素材が変更されました");
+			try {
+				await client.uploadFeedPhoto(uploadId, bytes, media.width, media.height, media.mimeType, signal);
+			} catch (error) {
+				return mapFeedError(error, "UPLOAD_FAILED");
+			}
+			check();
+			uploaded = true;
+			uploadedMedia = media;
+		},
+		publish: async (account, caption, music) => {
+			check();
+			if (!uploaded || publishAttempted || !uploadedMedia)
+				throw new FeedPostError("PUBLICATION_UNKNOWN", "未アップロードの公開・公開要求の再送を拒否しました");
+			try {
+				const current = await client.getMobileAccount(signal);
+				if (current.id !== account.id || current.username !== account.username)
+					throw new FeedPostError("ACCOUNT_CHANGED", "投稿先アカウントが変わりました");
+				publishAttempted = true;
+				const { mediaId } = await client.configureFeedPhoto(
+					uploadId,
+					account,
+					caption,
+					uploadedMedia,
+					music,
+					signal,
+					observe && ((stage, raw) => observe(stage, raw)),
+				);
+				await client.verifyFeedPost(
+					mediaId,
+					account,
+					caption,
+					music,
+					signal,
+					observe && ((stage, raw) => observe(stage, raw)),
+				);
+				return { mediaId };
+			} catch (error) {
+				// 公開要求を送る前の失敗はそのまま、送信後は常に結果不明として扱う。
+				if (!publishAttempted) return mapFeedError(error, "PUBLICATION_UNKNOWN");
+				return mapFeedError(error, "PUBLICATION_UNKNOWN");
 			}
 		},
 		close: async () => {

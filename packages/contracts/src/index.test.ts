@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+	createFeedPostInputSchema,
 	createNoteInputSchema,
+	feedMusicSchema,
 	followerRelationshipKindSchema,
 	followerUserSchema,
 	getOperationHttpPath,
@@ -93,5 +95,23 @@ describe("フォロワー追跡契約", () => {
 				isVerified: false,
 			}),
 		).toThrow();
+	});
+});
+
+describe("フィード投稿の契約", () => {
+	it("曲の既定値・範囲・必須IDを検証する", () => {
+		const music = feedMusicSchema.parse({ audioAssetId: "1", audioClusterId: "2" });
+		expect(music).toMatchObject({ startTimeMs: 0, durationMs: 30_000 });
+		expect(() => feedMusicSchema.parse({ audioAssetId: "1" })).toThrow();
+		expect(() => feedMusicSchema.parse({ audioAssetId: "a", audioClusterId: "2" })).toThrow();
+		expect(() => feedMusicSchema.parse({ audioAssetId: "1", audioClusterId: "2", durationMs: 4_999 })).toThrow();
+		expect(() => feedMusicSchema.parse({ audioAssetId: "1", audioClusterId: "2", durationMs: 90_001 })).toThrow();
+		expect(() => feedMusicSchema.parse({ audioAssetId: "1", audioClusterId: "2", startTimeMs: -1 })).toThrow();
+		expect(() => feedMusicSchema.parse({ audioAssetId: "1", audioClusterId: "2", extra: 1 })).toThrow();
+	});
+	it("投稿入力のキャプション上限と未知キーを検証する", () => {
+		expect(createFeedPostInputSchema.parse({ filePath: "C:/a.png" }).caption).toBe("");
+		expect(() => createFeedPostInputSchema.parse({ filePath: "C:/a.png", caption: "a".repeat(2201) })).toThrow();
+		expect(() => createFeedPostInputSchema.parse({ filePath: "C:/a.png", audience: "all" })).toThrow();
 	});
 });

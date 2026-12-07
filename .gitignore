@@ -14,6 +14,7 @@ story_data/
 story_mention_data/
 dm_data/
 note_data/
+feed_post_data/
 follower_data/
 .playwright-cli/
 __pycache__/

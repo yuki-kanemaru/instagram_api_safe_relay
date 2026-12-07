@@ -41,6 +41,9 @@ codex mcp get instagram
 | `instagram_notes_music_search` | ノート用楽曲の検索・候補取得 |
 | `instagram_create_note` | テキストノート・曲付きノートの投稿 |
 | `instagram_note_status` | ノート投稿ジョブの状態照会 |
+| `instagram_feed_post_preview` | 写真フィード投稿の入力検証と操作保存（送信しない） |
+| `instagram_publish_feed_post` | プレビュー済みの写真フィード投稿を公開（明示依頼のみ） |
+| `instagram_feed_post_status` | フィード投稿ジョブの状態照会 |
 
 最初に状態・アカウントを確認します。プレビュー初回にURL、公開範囲、コメント、動画の切り出し、登録先を指定します。操作IDを省略した初回プレビューはUUIDを作ります。再開は同じIDと引数を指定します。プレビューはInstagramへアップロード・公開しません。
 
@@ -51,6 +54,8 @@ codex mcp get instagram
 接続・ダウンロード・公開の途中でMCPが切れた場合も元の操作IDで状態を調べます。失敗した子プロセスの標準出力・標準エラーには素材URLなどが含まれ得るため、MCPへ返しません。`commandSucceeded` だけで公開成功と判断せず、`result.state: published` とアカウント・公開範囲・メディアIDを確認します。ハイライトは別に `highlightResult.state: completed` を確認します。
 
 子プロセスには標準入力も `DEVNULL` を指定します。WindowsでMCPの通信パイプを継承すると、子Pythonが起動時に待ち続ける既知の問題があるためです。テストでは実際のstdio MCPから子Pythonを起動し、標準入力がEOFになることを確認します。参考：[公式SDKの不具合報告](https://github.com/modelcontextprotocol/python-sdk/issues/671)。
+
+写真フィード投稿は同じ操作IDをIdempotency-Keyにし、公開直前にpublishingを永続化します。結果不明は再送せず状態を照会します。曲付きは eedPosts.musicVerified が有効な場合だけ公開できます（実機未検証のため既定は無効）。削除はテスト後片付け専用で、MCPには出しません。詳細は [feed-posts.md](feed-posts.md) です。
 
 DM、削除、任意URLの転送、任意GraphQL、ログイン・2FAの自動化は提供しません。
 

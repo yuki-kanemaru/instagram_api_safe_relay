@@ -103,7 +103,9 @@ describe("ブラウザーを使わない固定HTTP通信", () => {
 		]);
 		const client = await f.open();
 		const metadata = { mimeType: "video/mp4" as const, width: 720, height: 1280, durationSeconds: 60 };
-		expect(await client.publish("1234567890123", account, "close_friends", "文面", signal(), undefined, metadata)).toEqual({
+		expect(
+			await client.publish("1234567890123", account, "close_friends", "文面", signal(), undefined, metadata),
+		).toEqual({
 			mediaId: "999",
 			commentId: "777",
 		});
@@ -522,5 +524,123 @@ describe("自分のストーリーのコメント欄", () => {
 			).rejects.toMatchObject({ code: "COMMENT_UNAVAILABLE" });
 			expect(f.fetcher.mock.calls.filter(([, o]) => o?.method === "POST")).toHaveLength(0);
 		}
+	});
+});
+
+describe("フィード写真投稿の固定HTTP通信", () => {
+	const music = { audioAssetId: "111", audioClusterId: "222", startTimeMs: 1000, durationMs: 30000 };
+	const call = (f: Awaited<ReturnType<typeof fixture>>, index: number) => {
+		const init = f.fetcher.mock.calls[index]?.[1];
+		return { url: String(f.fetcher.mock.calls[index]?.[0]), init, body: String(init?.body ?? "") };
+	};
+	const signedBody = (body: string) =>
+		JSON.parse((new URLSearchParams(body).get("signed_body") ?? "").replace(/^SIGNATURE\./, "")) as Record<
+			string,
+			unknown
+		>;
+	const mobileUser = () => ok({ user: { pk: "123", username: "owner" } });
+	const configured = (extra: object = {}) =>
+		ok({ media: { pk: "900", id: "900_123", media_type: 1, user: { pk: "123" }, ...extra } });
+	const info = (extra: object = {}) =>
+		ok({
+			items: [{ pk: "900", media_type: 1, user: { pk: "123" }, caption: { text: "文面" }, ...extra }],
+		});
+	const musicInfo = {
+		music_metadata: { music_info: { music_asset_info: { audio_asset_id: "111", audio_cluster_id: "222" } } },
+	};
+
+	it("story_接頭辞なしでアップロードし、configureをモバイルAPIへsigned_bodyで送る", async () => {
+		const f = await fixture([ok({ upload_id: "777" }), mobileUser(), configured(musicInfo), mobileUser]);
+		const client = await f.open();
+		await client.uploadFeedPhoto("777", new Uint8Array([1]), 10, 20, "image/png", signal());
+		const upload = call(f, 0);
+		expect(upload.url).toBe("https://i.instagram.com/rupload_igphoto/777");
+		expect((upload.init?.headers as Record<string, string> | undefined)?.["X-Entity-Name"]).toBe("777");
+		const result = await client.configureFeedPhoto("777", account, "文面", { width: 10, height: 20 }, music, signal());
+		expect(result).toEqual({ mediaId: "900" });
+		const configure = call(f, 2);
+		expect(configure.url).toBe("https://i.instagram.com/api/v1/media/configure/");
+		const body = signedBody(configure.body);
+		expect(body).toMatchObject({ upload_id: "777", caption: "文面", source_type: "4" });
+		expect(JSON.parse(String(body.music_params))).toMatchObject({
+			audio_asset_id: "111",
+			audio_cluster_id: "222",
+			audio_asset_start_time_in_ms: 1000,
+			overlap_duration_in_ms: 30000,
+		});
+	});
+	it("曲なしではmusic_paramsを送らない", async () => {
+		const f = await fixture([mobileUser(), configured()]);
+		const client = await f.open();
+		await client.configureFeedPhoto("777", account, "", { width: 10, height: 20 }, undefined, signal());
+		expect(signedBody(call(f, 1).body)).not.toHaveProperty("music_params");
+	});
+	it("曲を指定したのに応答に曲情報がなければ、mediaId付きのPUBLICATION_UNKNOWNにする", async () => {
+		const f = await fixture([mobileUser(), configured()]);
+		const client = await f.open();
+		await expect(
+			client.configureFeedPhoto("777", account, "", { width: 10, height: 20 }, music, signal()),
+		).rejects.toMatchObject({ code: "PUBLICATION_UNKNOWN", mediaId: "900", message: "music_not_confirmed" });
+	});
+	it("読み戻しで所有者・種別・キャプション・曲が一致しなければunknownにする", async () => {
+		const verify = async (response: Response, withMusic = true) => {
+			const f = await fixture([response]);
+			const client = await f.open();
+			return client.verifyFeedPost("900", account, "文面", withMusic ? music : undefined, signal());
+		};
+		await expect(verify(info(musicInfo))).resolves.toBeUndefined();
+		await expect(verify(info())).rejects.toMatchObject({ code: "PUBLICATION_UNKNOWN", message: "music_not_confirmed" });
+		await expect(verify(info({ ...musicInfo, user: { pk: "999" } }))).rejects.toMatchObject({
+			code: "PUBLICATION_UNKNOWN",
+			mediaId: "900",
+		});
+		await expect(verify(info({ ...musicInfo, media_type: 2 }))).rejects.toMatchObject({ code: "PUBLICATION_UNKNOWN" });
+		await expect(verify(info({ ...musicInfo, caption: { text: "別" } }))).rejects.toMatchObject({
+			code: "PUBLICATION_UNKNOWN",
+		});
+		await expect(
+			verify(
+				info({
+					music_metadata: { music_info: { music_asset_info: { audio_asset_id: "9", audio_cluster_id: "222" } } },
+				}),
+			),
+		).rejects.toMatchObject({
+			code: "PUBLICATION_UNKNOWN",
+		});
+		await expect(verify(info(), false)).resolves.toBeUndefined();
+	});
+	it("リダイレクトと429では停止し、公開要求を再送しない", async () => {
+		for (const response of [
+			new Response("", { status: 302, headers: { Location: "https://example.com/" } }),
+			new Response("", { status: 429 }),
+		]) {
+			const f = await fixture([mobileUser(), response, ok({})]);
+			const client = await f.open();
+			await expect(
+				client.configureFeedPhoto("777", account, "", { width: 10, height: 20 }, undefined, signal()),
+			).rejects.toMatchObject({ code: "SESSION_NOT_READY" });
+			expect(f.fetcher).toHaveBeenCalledTimes(2);
+		}
+	});
+	it("別アカウントではconfigureを送らない", async () => {
+		const f = await fixture([ok({ user: { pk: "123", username: "other" } })]);
+		const client = await f.open();
+		await expect(
+			client.configureFeedPhoto("777", account, "", { width: 10, height: 20 }, undefined, signal()),
+		).rejects.toMatchObject({ code: "ACCOUNT_CHANGED" });
+		expect(f.fetcher).toHaveBeenCalledTimes(1);
+	});
+	it("試験後の片付け用の削除は所有者確認後に固定パスへ送り、削除後の取得不能を確認する", async () => {
+		const f = await fixture([info(), ok({ did_delete: true }), ok({ items: [] })]);
+		const client = await f.open();
+		await client.deleteOwnMedia("900", signal());
+		const deletion = call(f, 1);
+		expect(deletion.url).toBe("https://i.instagram.com/api/v1/media/900/delete/?media_type=PHOTO");
+		expect(await client.confirmMediaDeleted("900", signal())).toBe(true);
+		const other = await fixture([info({ user: { pk: "999" } })]);
+		await expect((await other.open()).deleteOwnMedia("900", signal())).rejects.toMatchObject({
+			code: "MEDIA_NOT_ALLOWED",
+		});
+		expect(other.fetcher).toHaveBeenCalledTimes(1);
 	});
 });

@@ -5,6 +5,7 @@ import type {
 	CreateNoteInput,
 	CurrentNote,
 	CurrentNoteResponse,
+	FeedMusic,
 	FollowerUser,
 	Highlight,
 	NoteMusicSearchResult,
@@ -836,8 +837,29 @@ export class InstagramHttpClient {
 		);
 	}
 	async uploadPhoto(id: string, bytes: Uint8Array, width: number, height: number, mime: string, signal: AbortSignal) {
+		await this.#uploadPhotoEntity(`story_${id}`, id, bytes, width, height, mime, signal);
+	}
+	/** フィード用の写真アップロード。story_接頭辞を付けず、rupload_igphoto/<upload_id>へ送る。 */
+	async uploadFeedPhoto(
+		id: string,
+		bytes: Uint8Array,
+		width: number,
+		height: number,
+		mime: string,
+		signal: AbortSignal,
+	) {
+		await this.#uploadPhotoEntity(id, id, bytes, width, height, mime, signal);
+	}
+	async #uploadPhotoEntity(
+		entity: string,
+		id: string,
+		bytes: Uint8Array,
+		width: number,
+		height: number,
+		mime: string,
+		signal: AbortSignal,
+	) {
 		validateId(id);
-		const entity = `story_${id}`;
 		const response = await this.#json("i.instagram.com", `/rupload_igphoto/${entity}`, signal, bytes, {
 			"Content-Type": "application/octet-stream",
 			"X-Entity-Type": mime,
@@ -1358,7 +1380,195 @@ export class InstagramHttpClient {
 			throw new StoryError("PUBLICATION_UNKNOWN", "ノート投稿の応答を照合できません。再送しません");
 		return { noteId };
 	}
+	/**
+	 * 写真1枚のフィード投稿を確定する（モバイルAPI）。送信前に必ずアカウントを再照合する。
+	 * 再送はしない。公開要求以後に確認できない結果は、mediaIdを保持した PUBLICATION_UNKNOWN で返す。
+	 */
+	async configureFeedPhoto(
+		uploadId: string,
+		account: StoryAccount,
+		caption: string,
+		metadata: Pick<StoryMedia, "width" | "height">,
+		music: FeedMusic | undefined,
+		signal: AbortSignal,
+		observe?: (stage: "configure", raw: Record<string, unknown>) => void,
+	): Promise<{ mediaId: string }> {
+		validateId(uploadId);
+		const current = await this.getMobileAccount(signal);
+		if (current.id !== account.id || current.username !== account.username)
+			throw new StoryError("ACCOUNT_CHANGED", "モバイルAPIの公開先が一致しません");
+		const timestamp = String(Math.floor(Date.now() / 1000));
+		const body: Json = {
+			upload_id: uploadId,
+			caption,
+			source_type: "4",
+			media_folder: "Camera",
+			_uid: this.#session.account.id,
+			_uuid: this.#session.mobile?.uuid,
+			_csrftoken: this.#cookie("csrftoken"),
+			device_id: this.#session.mobile?.androidId,
+			timezone_offset: "32400",
+			client_timestamp: timestamp,
+			camera_session_id: randomUUID(),
+			extra: { source_width: metadata.width, source_height: metadata.height },
+			device: {
+				manufacturer: "Google",
+				model: "Pixel 8 Pro",
+				android_version: 34,
+				android_release: "14",
+			},
+			share_to_facebook: "",
+			...(music ? { music_params: buildFeedMusicParams(music) } : {}),
+		};
+		const data = await this.#json(
+			"i.instagram.com",
+			"/api/v1/media/configure/",
+			signal,
+			new URLSearchParams({ signed_body: `SIGNATURE.${JSON.stringify(body)}` }),
+			{},
+			"json",
+			true,
+		);
+		observe?.("configure", data);
+		const media = object(data.media);
+		const exactId = typeof media.id === "string" ? /^(\d+)_(\d+)$/.exec(media.id) : null;
+		const pk = numericId(media.pk) ?? (exactId?.[2] === account.id ? exactId[1] : null);
+		if (!pk || numericId(object(media.user).pk) !== account.id || Number(media.media_type) !== 1)
+			throw new StoryError(
+				"PUBLICATION_UNKNOWN",
+				"投稿ID・アカウント・種別の公開結果を確認できません。再送しません",
+				pk ?? undefined,
+			);
+		// 曲を指定したのに応答に曲情報がなければ公開済みでも曲を確認できない。再送せずunknownにする。
+		if (music && extractFeedMusic(media) === null)
+			throw new StoryError("PUBLICATION_UNKNOWN", "music_not_confirmed", pk);
+		return { mediaId: pk };
+	}
+	/** 公開直後の読み戻し。所有者・media_type 1・キャプション一致と、指定した場合は曲IDを照合する。 */
+	async verifyFeedPost(
+		mediaId: string,
+		account: StoryAccount,
+		caption: string,
+		music: FeedMusic | undefined,
+		signal: AbortSignal,
+		observe?: (stage: "info", raw: Record<string, unknown>) => void,
+	): Promise<void> {
+		validateId(mediaId);
+		let item: Json;
+		try {
+			const read = await this.#json(
+				"i.instagram.com",
+				`/api/v1/media/${mediaId}/info/`,
+				signal,
+				undefined,
+				{},
+				"json",
+				true,
+			);
+			observe?.("info", read);
+			item = object(Array.isArray(read.items) && read.items.length === 1 ? read.items[0] : undefined);
+		} catch {
+			throw new StoryError("PUBLICATION_UNKNOWN", "公開後の読み戻しを確認できません。再送しません", mediaId);
+		}
+		if (
+			numericId(item.pk) !== mediaId ||
+			numericId(object(item.user).pk) !== account.id ||
+			Number(item.media_type) !== 1 ||
+			(object(item.caption).text ?? "") !== caption
+		)
+			throw new StoryError("PUBLICATION_UNKNOWN", "公開後の所有者・種別・キャプションを確認できません", mediaId);
+		if (music) {
+			const found = extractFeedMusic(item);
+			if (!found || found.audioAssetId !== music.audioAssetId || found.audioClusterId !== music.audioClusterId)
+				throw new StoryError("PUBLICATION_UNKNOWN", "music_not_confirmed", mediaId);
+		}
+	}
+	/** 試験後の片付け専用。HTTPルート・MCPには公開しない。所有者を読み戻して確認してから削除する。 */
+	async deleteOwnMedia(mediaId: string, signal: AbortSignal): Promise<void> {
+		validateId(mediaId);
+		const read = await this.#json(
+			"i.instagram.com",
+			`/api/v1/media/${mediaId}/info/`,
+			signal,
+			undefined,
+			{},
+			"json",
+			true,
+		);
+		const item = object(Array.isArray(read.items) && read.items.length === 1 ? read.items[0] : undefined);
+		if (numericId(item.pk) !== mediaId || numericId(object(item.user).pk) !== this.#session.account.id)
+			throw new StoryError("MEDIA_NOT_ALLOWED", "自分のメディアではないため削除しません");
+		const data = await this.#json(
+			"i.instagram.com",
+			`/api/v1/media/${mediaId}/delete/?media_type=PHOTO`,
+			signal,
+			new URLSearchParams({
+				signed_body: `SIGNATURE.${JSON.stringify({
+					_uid: this.#session.account.id,
+					_uuid: this.#session.mobile?.uuid,
+					_csrftoken: this.#cookie("csrftoken"),
+					media_id: mediaId,
+				})}`,
+			}),
+			{},
+			"json",
+			true,
+		);
+		if (data.did_delete !== true) throw new StoryError("CATALOG_STALE", "メディアの削除を確認できません");
+	}
+	/** 削除後にinfoが取得不能（404等）か空になったことを確認する。通信拒否・中断は確認不能として再送出する。 */
+	async confirmMediaDeleted(mediaId: string, signal: AbortSignal): Promise<boolean> {
+		validateId(mediaId);
+		try {
+			const read = await this.#json(
+				"i.instagram.com",
+				`/api/v1/media/${mediaId}/info/`,
+				signal,
+				undefined,
+				{},
+				"json",
+				true,
+			);
+			return !Array.isArray(read.items) || read.items.length === 0;
+		} catch (error) {
+			if (error instanceof StoryError && error.code === "CATALOG_STALE") return true;
+			throw error;
+		}
+	}
 	close() {
 		this.#closed = true;
 	}
 }
+
+// TODO(実機未検証): 以下の定数・形は推測。実機の smoke（scripts/feed-post-live-smoke.ts）で
+// configure/info 応答の構造を保存し、music_params の形と読み戻しフィールドを確定すること。
+export const FEED_MUSIC_PRODUCT = "feed_post_music";
+
+/** configure に付ける music_params（JSON文字列）。形はここだけで定義し、実機確認後にここを直す。 */
+export const buildFeedMusicParams = (music: FeedMusic): string =>
+	JSON.stringify({
+		audio_asset_id: music.audioAssetId,
+		audio_cluster_id: music.audioClusterId,
+		audio_asset_start_time_in_ms: music.startTimeMs,
+		derived_content_start_time_in_ms: 0,
+		overlap_duration_in_ms: music.durationMs,
+		product: FEED_MUSIC_PRODUCT,
+		...(music.browseSessionId ? { browse_session_id: music.browseSessionId } : {}),
+		...(music.alacornSessionId ? { alacorn_session_id: music.alacornSessionId } : {}),
+	});
+
+/** メディアから曲のasset/cluster IDを探す。候補フィールドを順に見る（実機未検証）。 */
+export const extractFeedMusic = (item: Json): { audioAssetId: string; audioClusterId: string } | null => {
+	const candidates = [
+		object(object(object(item.music_metadata).music_info).music_asset_info),
+		object(object(object(item.clips_metadata).music_info).music_asset_info),
+		object(object(item.clips_metadata).original_sound_info),
+		object(object(item.music_metadata).music_canonical_id),
+	];
+	for (const candidate of candidates) {
+		const audioAssetId = numericId(candidate.audio_asset_id);
+		const audioClusterId = numericId(candidate.audio_cluster_id);
+		if (audioAssetId && audioClusterId) return { audioAssetId, audioClusterId };
+	}
+	return null;
+};
