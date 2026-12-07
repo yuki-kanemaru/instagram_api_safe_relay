@@ -96,7 +96,7 @@ export const settingsSchema = z
 				enabled: z.boolean().default(false),
 				stateDir: z.string().min(1).default("feed_post_data"),
 				operationTimeoutMs: z.number().int().min(30_000).max(900_000).default(300_000),
-				// 曲付き投稿の通信仕様（music_params）は実機未検証。確認が済むまでfalseのままにする。
+				// 曲付き投稿の通信仕様（music_params）は2026-12-07に実機検証済み。falseで曲付きを通信前に拒否する。
 				musicVerified: z.boolean().default(true),
 			})
 			.default({ enabled: false, stateDir: "feed_post_data", operationTimeoutMs: 300_000, musicVerified: true }),
