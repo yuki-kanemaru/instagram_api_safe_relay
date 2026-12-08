@@ -43,6 +43,7 @@ export type FollowerServiceOptions = {
 	store: FollowerStore;
 	client?: (profile: RelayProfile, signal: AbortSignal) => Promise<FollowerClient>;
 	wait?: (ms: number, signal: AbortSignal) => Promise<void>;
+	random?: () => number;
 	now?: () => Date;
 };
 
@@ -192,6 +193,7 @@ export class FollowerService {
 	readonly #store: FollowerStore;
 	readonly #client: ((profile: RelayProfile, signal: AbortSignal) => Promise<FollowerClient>) | undefined;
 	readonly #waitFor: (ms: number, signal: AbortSignal) => Promise<void>;
+	readonly #random: () => number;
 	readonly #now: () => Date;
 	readonly #runningProfiles = new Set<string>();
 	readonly #pending = new Set<Promise<void>>();
@@ -206,6 +208,7 @@ export class FollowerService {
 		this.#store = options.store;
 		this.#client = options.client;
 		this.#waitFor = options.wait ?? defaultWait;
+		this.#random = options.random ?? (() => Math.random());
 		this.#now = options.now ?? (() => new Date());
 	}
 
@@ -485,7 +488,13 @@ export class FollowerService {
 		let pages = 0;
 		let hasMore = true;
 		while (hasMore) {
-			if (pages > 0 && this.#settings.pageDelayMs > 0) await this.#waitFor(this.#settings.pageDelayMs, signal);
+			if (pages > 0 && this.#settings.pageDelayMs > 0) {
+				const jitter = Math.max(0, Math.min(0.999999, this.#random()));
+				const batchPause =
+					pages % 5 === 0 ? 3_000 + Math.floor(Math.max(0, Math.min(0.999999, this.#random())) * 3_000) : 0;
+				const delayMs = Math.round(this.#settings.pageDelayMs * (1 + jitter * 0.8)) + batchPause;
+				await this.#waitFor(delayMs, signal);
+			}
 			const page = await client.listOwnFriendshipsPage(kind, maxId);
 			for (const user of page.users) users.set(user.id, user);
 			pages += 1;

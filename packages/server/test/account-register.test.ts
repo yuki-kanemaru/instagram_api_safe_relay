@@ -36,7 +36,9 @@ const fixture = async () => {
 	};
 	const settingsFile = path.join(root, "settings.json");
 	await fs.writeFile(settingsFile, JSON.stringify(config), { mode: 0o600 });
-	const fetcher = vi.fn(async () => new Response(JSON.stringify({ status: "ok", form_data: { username: "second" } })));
+	const fetcher = vi.fn(
+		async () => new Response(JSON.stringify({ status: "ok", user: { pk: "456", username: "second" } })),
+	);
 	vi.stubGlobal("fetch", fetcher);
 	return { root, settingsFile, config, fetcher, writeSession };
 };
@@ -72,7 +74,7 @@ describe("移行済みアカウントの登録", () => {
 		const f = await fixture();
 		f.fetcher.mockImplementationOnce(async () => {
 			await fs.writeFile(f.settingsFile, JSON.stringify({ ...f.config, port: 3333 }));
-			return new Response(JSON.stringify({ status: "ok", form_data: { username: "second" } }));
+			return new Response(JSON.stringify({ status: "ok", user: { pk: "456", username: "second" } }));
 		});
 		await expect(registerHttpAccount(f.root, "two", "private_sessions/two.json")).rejects.toThrow();
 		expect(JSON.parse(await fs.readFile(f.settingsFile, "utf8")).port).toBe(3333);

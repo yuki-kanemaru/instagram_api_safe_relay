@@ -4,6 +4,7 @@ export type ProfileState =
 	| "starting"
 	| "recovering"
 	| "ready"
+	| "rate_limited"
 	| "login_required"
 	| "two_factor_required"
 	| "challenge_required"
@@ -18,6 +19,8 @@ export type RelayProfile = {
 	client?: InstagramApiProfileClient;
 	state: ProfileState;
 	lastError?: string;
+	cooldownUntil?: string;
+	onlineVerified?: boolean;
 	runExclusive?: <T>(task: (client: InstagramApiProfileClient) => Promise<T>) => Promise<T>;
 };
 

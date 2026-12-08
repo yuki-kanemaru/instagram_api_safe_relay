@@ -12,9 +12,21 @@
 		"enabled": false,
 		"stateDir": "./follower_data",
 		"operationTimeoutMs": 180000,
-		"pageDelayMs": 1200,
+		"pageDelayMs": 2500,
 		"maxPagesPerList": 60,
-		"minSyncIntervalSeconds": 300
+		"minSyncIntervalSeconds": 1800
+	},
+	"http": {
+		"accountCheckMode": "mobile",
+		"startupVerifyMode": "selected_only",
+		"accountVerifyCacheMs": 300000,
+		"minRequestGapMs": 1000,
+		"jitterMs": 1200,
+		"maxRequestsPerMinute": 20,
+		"cooldownMinutes": 30,
+		"locale": "ja_JP",
+		"country": "JP",
+		"timezoneOffsetSeconds": 32400
 	},
 	"port": 3000,
 	"logLevel": "info",

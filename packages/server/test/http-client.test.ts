@@ -37,7 +37,20 @@ const fixture = async (responses: Response[], options: { invalidPermissions?: bo
 		file,
 		fetcher,
 		onSessionError,
-		open: () => InstagramHttpClient.open(file, { fetch: fetcher, onSessionError }),
+		open: (
+			override: {
+				http?: Parameters<typeof InstagramHttpClient.open>[1] extends { http?: infer H } ? H : never;
+				now?: () => number;
+				random?: () => number;
+				sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+			} = {},
+		) =>
+			InstagramHttpClient.open(file, {
+				fetch: fetcher,
+				onSessionError,
+				...override,
+				http: { minRequestGapMs: 0, jitterMs: 0, ...override.http },
+			}),
 	};
 };
 const ok = (body: object) =>
@@ -49,10 +62,17 @@ const signal = () => new AbortController().signal;
 
 describe("ブラウザーを使わない固定HTTP通信", () => {
 	it("実ログインアカウントを読み取り、認証を固定ホストだけに送る", async () => {
-		const f = await fixture([ok({ form_data: { username: "owner", email: "PRIVATE" } })]);
+		const f = await fixture([ok({ user: { pk: "123", username: "owner" } })]);
 		const client = await f.open();
 		expect(await client.getAccount(signal())).toEqual(account);
 		expect(f.fetcher).toHaveBeenCalledExactlyOnceWith(
+			"https://i.instagram.com/api/v1/accounts/current_user/?edit=true",
+			expect.objectContaining({ method: "GET", redirect: "manual" }),
+		);
+		const web = await fixture([ok({ form_data: { username: "owner", email: "PRIVATE" } })]);
+		const webClient = await web.open({ http: { accountCheckMode: "web" } });
+		expect(await webClient.getAccount(signal())).toEqual(account);
+		expect(web.fetcher).toHaveBeenCalledExactlyOnceWith(
 			"https://www.instagram.com/api/v1/accounts/edit/web_form_data/",
 			expect.objectContaining({ method: "GET", redirect: "manual" }),
 		);
@@ -68,7 +88,7 @@ describe("ブラウザーを使わない固定HTTP通信", () => {
 	});
 	it("別アカウント・失効・challenge・制限では停止し、認証値や本文を例外に含めない", async () => {
 		for (const response of [
-			ok({ form_data: { username: "other" } }),
+			ok({ user: { pk: "123", username: "other" } }),
 			new Response("SECRET", { status: 302, headers: { Location: "https://example.com/" } }),
 			ok({ challenge: { token: "SECRET" } }),
 			new Response("SECRET", { status: 429 }),
@@ -83,7 +103,7 @@ describe("ブラウザーを使わない固定HTTP通信", () => {
 		const updated = ok({ form_data: { username: "owner" } });
 		updated.headers.append("Set-Cookie", "csrftoken=ROTATED; Path=/; Secure; HttpOnly");
 		const f = await fixture([updated, ok({ form_data: { username: "owner" } })]);
-		const client = await f.open();
+		const client = await f.open({ http: { accountCheckMode: "web", accountVerifyCacheMs: 0 } });
 		await client.getAccount(signal());
 		await client.getAccount(signal());
 		expect(
@@ -205,7 +225,7 @@ describe("ブラウザーを使わない固定HTTP通信", () => {
 			'"LSD",[],{"token":"LSD"} "DTSGInitialData",[],{"token":"DTSG"} "IG_USER_EIMU":"1784000"',
 		);
 		const f = await fixture([
-			ok({ form_data: { username: "owner" } }),
+			ok({ user: { pk: "123", username: "owner" } }),
 			html,
 			new Response(
 				JSON.stringify({
@@ -247,10 +267,15 @@ describe("ブラウザーを使わない固定HTTP通信", () => {
 		});
 		expect(first.Cookie).toBeUndefined();
 		expect(first["X-IG-App-ID"]).toBe("567067343352427");
+		expect(first["X-IG-Family-Device-ID"]).toMatch(/^[0-9a-f-]{36}$/);
 		const reopened = await f.open();
 		await reopened.getMobileAccount(signal());
-		expect(f.fetcher.mock.calls[1]?.[1]?.headers).toMatchObject({ "X-IG-Device-ID": first["X-IG-Device-ID"] });
-		await reopened.getAccount(signal());
+		expect(f.fetcher.mock.calls[1]?.[1]?.headers).toMatchObject({
+			"X-IG-Device-ID": first["X-IG-Device-ID"],
+			"X-IG-Family-Device-ID": first["X-IG-Family-Device-ID"],
+		});
+		const webClient = await f.open({ http: { accountCheckMode: "web" } });
+		await webClient.getAccount(signal());
 		const webHeaders = f.fetcher.mock.calls[2]?.[1]?.headers as Record<string, string> | undefined;
 		expect(webHeaders?.Authorization).toBeUndefined();
 		if (process.platform !== "win32") expect((await fs.stat(f.file)).mode & 0o777).toBe(0o600);
@@ -664,5 +689,175 @@ describe("フィード写真投稿の固定HTTP通信", () => {
 			code: "MEDIA_NOT_ALLOWED",
 		});
 		expect(other.fetcher).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("自動化検知対策（照合キャッシュ・ヘッダー追従・rupload統一・ペーサー・ソフトブロック検知）", () => {
+	it("アカウント照合を短TTLキャッシュで再利用し、期限切れ・強制再照合・失敗時に無効化する", async () => {
+		let nowMs = 1_000_000;
+		const f = await fixture([
+			ok({ user: { pk: "123", username: "owner" } }),
+			ok({ user: { pk: "123", username: "owner" } }),
+			ok({ user: { pk: "123", username: "owner" } }),
+		]);
+		const client = await f.open({
+			http: { accountVerifyCacheMs: 60_000 },
+			now: () => nowMs,
+		});
+		expect(await client.getAccount(signal())).toEqual(account);
+		expect(await client.getMobileAccount(signal())).toEqual(account);
+		expect(await client.getAccount(signal())).toEqual(account);
+		expect(f.fetcher).toHaveBeenCalledTimes(1);
+
+		// 強制再照合は通信する
+		expect(await client.getAccount(signal(), { forceRefresh: true })).toEqual(account);
+		expect(f.fetcher).toHaveBeenCalledTimes(2);
+
+		// TTL超過後は再照合する
+		nowMs += 60_001;
+		expect(await client.getMobileAccount(signal())).toEqual(account);
+		expect(f.fetcher).toHaveBeenCalledTimes(3);
+	});
+
+	it("モバイルヘッダーの整合性を保ち、応答ヘッダーを次リクエストへ追従させる", async () => {
+		const firstResponse = ok({ user: { pk: "123", username: "owner" } });
+		firstResponse.headers.set("x-ig-set-www-claim", "hmac.CLAIM_VAL");
+		firstResponse.headers.set("ig-set-ig-u-rur", "RUR_VAL");
+		firstResponse.headers.set("ig-set-ig-u-shbid", "SHBID_VAL");
+		firstResponse.headers.set("ig-set-ig-u-shbts", "SHBTS_VAL");
+		firstResponse.headers.set("ig-set-x-mid", "MID_FROM_HEADER");
+		const f = await fixture([firstResponse, ok({ user: { pk: "123", username: "owner" } })]);
+		const client = await f.open({
+			http: { accountVerifyCacheMs: 0, locale: "ja_JP", country: "JP", timezoneOffsetSeconds: 32_400 },
+		});
+		await client.getMobileAccount(signal());
+		const firstHeaders = f.fetcher.mock.calls[0]?.[1]?.headers as Record<string, string>;
+		expect(firstHeaders["X-MID"]).toBeUndefined();
+		expect(firstHeaders["X-IG-App-Locale"]).toBe("ja_JP");
+		expect(firstHeaders["X-IG-Device-Locale"]).toBe("ja_JP");
+		expect(firstHeaders["X-IG-App-Startup-Country"]).toBe("JP");
+		expect(firstHeaders["X-IG-Timezone-Offset"]).toBe("32400");
+		expect(firstHeaders["X-IG-Connection-Type"]).toBe("WIFI");
+		expect(firstHeaders["X-FB-HTTP-Engine"]).toBe("Liger");
+		expect(firstHeaders["X-IG-WWW-Claim"]).toBe("0");
+		expect(firstHeaders["Accept-Language"]).toBe("ja-JP, en-US;q=0.8");
+		expect(firstHeaders["User-Agent"]).toContain("; ja_JP; ");
+
+		await client.getMobileAccount(signal());
+		const secondHeaders = f.fetcher.mock.calls[1]?.[1]?.headers as Record<string, string>;
+		expect(secondHeaders["X-IG-WWW-Claim"]).toBe("hmac.CLAIM_VAL");
+		expect(secondHeaders["IG-U-RUR"]).toBe("RUR_VAL");
+		expect(secondHeaders["IG-U-SHBID"]).toBe("SHBID_VAL");
+		expect(secondHeaders["IG-U-SHBTS"]).toBe("SHBTS_VAL");
+		expect(secondHeaders["X-MID"]).toBe("MID_FROM_HEADER");
+		expect(
+			JSON.parse(await fs.readFile(f.file, "utf8")).cookies.find((c: { name: string }) => c.name === "mid").value,
+		).toBe("MID_FROM_HEADER");
+	});
+
+	it("uploadFeedPhoto・uploadVideo・モバイル写真アップロードをモバイルヘッダーへ統一する", async () => {
+		const f = await fixture([
+			ok({ upload_id: "700" }),
+			ok({ offset: 0 }),
+			ok({ status: "ok" }),
+			ok({ upload_id: "701" }),
+		]);
+		const client = await f.open();
+		await client.uploadFeedPhoto("700", new Uint8Array([1, 2]), 100, 100, "image/jpeg", signal());
+		await client.uploadVideo("701", new Uint8Array([3, 4]), 720, 1280, 10, signal());
+		await client.uploadPhoto("701", new Uint8Array([5, 6]), 720, 1280, "image/jpeg", signal(), true);
+
+		for (const call of f.fetcher.mock.calls) {
+			const hdrs = call[1]?.headers as Record<string, string>;
+			expect(hdrs.Authorization).toMatch(/^Bearer IGT:2:/);
+			expect(hdrs.Cookie).toBeUndefined();
+			expect(hdrs.Origin).toBeUndefined();
+			expect(hdrs["Sec-Fetch-Site"]).toBeUndefined();
+		}
+	});
+
+	it("feedback_required・spam・sentry_block・モバイル401等を適切なセッション異常として即通知する", async () => {
+		const cases: Array<{ response: Response; expectedState: string; expectedCode: string }> = [
+			{
+				response: new Response(
+					JSON.stringify({ status: "fail", feedback_required: true, message: "feedback_required" }),
+					{
+						status: 400,
+					},
+				),
+				expectedState: "rate_limited",
+				expectedCode: "SESSION_NOT_READY",
+			},
+			{
+				response: new Response(JSON.stringify({ status: "fail", spam: true, message: "Try again later" }), {
+					status: 400,
+				}),
+				expectedState: "rate_limited",
+				expectedCode: "SESSION_NOT_READY",
+			},
+			{
+				response: new Response(
+					JSON.stringify({ status: "fail", message: "Please wait a few minutes before you try again." }),
+					{
+						status: 400,
+					},
+				),
+				expectedState: "rate_limited",
+				expectedCode: "SESSION_NOT_READY",
+			},
+			{
+				response: new Response(JSON.stringify({ status: "fail", sentry_block: true }), { status: 400 }),
+				expectedState: "challenge_required",
+				expectedCode: "SESSION_NOT_READY",
+			},
+			{
+				response: new Response(
+					JSON.stringify({ status: "fail", message: "We suspect automated behavior on your account" }),
+					{
+						status: 400,
+					},
+				),
+				expectedState: "challenge_required",
+				expectedCode: "SESSION_NOT_READY",
+			},
+			{
+				response: new Response(JSON.stringify({ status: "fail", message: "login_required" }), { status: 403 }),
+				expectedState: "login_required",
+				expectedCode: "FEED_SHARE_UNAVAILABLE",
+			},
+		];
+		for (const entry of cases) {
+			const f = await fixture([entry.response]);
+			const client = await f.open();
+			await expect(client.getMobileAccount(signal())).rejects.toMatchObject({ code: entry.expectedCode });
+			expect(f.onSessionError).toHaveBeenCalledWith(entry.expectedState, expect.any(Object));
+			expect(f.fetcher).toHaveBeenCalledTimes(1);
+		}
+	});
+
+	it("ペーサーが最小間隔＋ジッターと1分間上限を守って待機する", async () => {
+		let nowMs = 10_000;
+		const sleeps: number[] = [];
+		const f = await fixture([
+			ok({ user: { pk: "123", username: "owner" } }),
+			ok({ user: { pk: "123", username: "owner" } }),
+			ok({ user: { pk: "123", username: "owner" } }),
+		]);
+		const client = await f.open({
+			http: { accountVerifyCacheMs: 0, minRequestGapMs: 1_000, jitterMs: 1_000, maxRequestsPerMinute: 2 },
+			now: () => nowMs,
+			random: () => 0.5,
+			sleep: async (ms) => {
+				sleeps.push(ms);
+				nowMs += ms;
+			},
+		});
+		await client.getMobileAccount(signal());
+		await client.getMobileAccount(signal());
+		await client.getMobileAccount(signal());
+		// 2回目は minGap(1000) + floor(0.5 * 1000) = 1500ms 待機
+		expect(sleeps[0]).toBe(1_500);
+		// 3回目は 1分間上限(2件)により 60秒窓明けまで待機
+		expect(sleeps[1]).toBeGreaterThanOrEqual(58_000);
 	});
 });

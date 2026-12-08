@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import type {
 	CreateNoteInput,
 	CurrentNote,
@@ -36,6 +37,16 @@ const sessionSchema = z.object({
 		.object({
 			uuid: z.string().uuid(),
 			androidId: z.string().regex(/^android-[a-f0-9]{16}$/),
+			familyDeviceId: z.string().uuid().optional(),
+			locale: z
+				.string()
+				.regex(/^[a-z]{2}_[A-Z]{2}$/)
+				.optional(),
+			country: z
+				.string()
+				.regex(/^[A-Z]{2}$/)
+				.optional(),
+			timezoneOffsetSeconds: z.number().int().min(-43_200).max(50_400).optional(),
 		})
 		.optional(),
 	cookies: z
@@ -71,9 +82,95 @@ const validateId = (value: string) => {
 	if (!/^\d+$/.test(value)) throw new StoryError("INVALID_INPUT", "数値IDが必要です");
 };
 
+export type HttpClientConfig = {
+	accountCheckMode?: "mobile" | "web_then_mobile" | "web";
+	accountVerifyCacheMs?: number;
+	minRequestGapMs?: number;
+	jitterMs?: number;
+	maxRequestsPerMinute?: number;
+	locale?: string;
+	country?: string;
+	timezoneOffsetSeconds?: number;
+};
+
+type ResolvedHttpClientConfig = {
+	accountCheckMode: "mobile" | "web_then_mobile" | "web";
+	accountVerifyCacheMs: number;
+	minRequestGapMs: number;
+	jitterMs: number;
+	maxRequestsPerMinute: number;
+	locale: string;
+	country: string;
+	timezoneOffsetSeconds: number;
+};
+
+const defaultHttpConfig: ResolvedHttpClientConfig = {
+	accountCheckMode: "mobile",
+	accountVerifyCacheMs: 300_000,
+	minRequestGapMs: 1_000,
+	jitterMs: 1_200,
+	maxRequestsPerMinute: 20,
+	locale: "ja_JP",
+	country: "JP",
+	timezoneOffsetSeconds: 32_400,
+};
+
+export type SessionErrorState = "login_required" | "challenge_required" | "session_not_ready" | "rate_limited";
+
+export type AccountVerifyOptions = {
+	forceRefresh?: boolean;
+	maxAgeMs?: number;
+};
+
 type ClientOptions = {
 	fetch?: typeof fetch;
-	onSessionError?: (state: "login_required" | "challenge_required" | "session_not_ready") => void;
+	onSessionError?: (state: SessionErrorState, detail?: { reason?: string }) => void;
+	http?: HttpClientConfig;
+	now?: () => number;
+	random?: () => number;
+	sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
+};
+
+const detectBlockKind = (data: Json): { state: "challenge_required" | "rate_limited"; reason: string } | null => {
+	const message = typeof data.message === "string" ? data.message : "";
+	const lower = message.toLowerCase();
+	if (
+		data.challenge ||
+		data.checkpoint_url ||
+		data.lock === true ||
+		data.sentry_block === true ||
+		data.error_type === "sentry_block" ||
+		message === "challenge_required" ||
+		message === "checkpoint_required" ||
+		message === "consent_required" ||
+		lower.includes("automated behavior") ||
+		lower.includes("compromised")
+	) {
+		const reason =
+			data.sentry_block === true || data.error_type === "sentry_block"
+				? "sentry_block"
+				: message === "consent_required"
+					? "consent_required"
+					: "challenge_required";
+		return { state: "challenge_required", reason };
+	}
+	if (
+		data.feedback_required === true ||
+		data.spam === true ||
+		message === "feedback_required" ||
+		lower.includes("please wait a few minutes") ||
+		lower.includes("try again later") ||
+		lower.includes("too many requests")
+	) {
+		const reason =
+			data.spam === true
+				? "spam"
+				: data.feedback_required === true || message === "feedback_required"
+					? "feedback_required"
+					: "rate_limited";
+		return { state: "rate_limited", reason };
+	}
+	return null;
 };
 
 /** 認証を保持するローカル専用クライアント。外部へ任意path・raw応答を公開しない。 */
@@ -81,15 +178,87 @@ export class InstagramHttpClient {
 	readonly #session: Session;
 	readonly #file: string;
 	readonly #options: ClientOptions;
+	readonly #httpConfig: ResolvedHttpClientConfig;
+	readonly #now: () => number;
+	readonly #random: () => number;
+	readonly #sleep: (ms: number, signal: AbortSignal) => Promise<void>;
 	#closed = false;
 	#wwwClaim = "0";
+	#igURur = "";
+	#igUShbid = "";
+	#igUShbts = "";
 	#tokens: { lsd: string; dtsg: string; av: string } | undefined;
+	#verifiedAccount: { account: StoryAccount; at: number } | null = null;
+	#lastRequestFinishedAt = 0;
+	#recentRequestTimestamps: number[] = [];
 	readonly #commentTargets = new Set<string>();
 	readonly #commentAttempts = new Set<string>();
 	private constructor(session: Session, file: string, options: ClientOptions) {
 		this.#session = session;
 		this.#file = file;
 		this.#options = options;
+		this.#httpConfig = {
+			...defaultHttpConfig,
+			...options.http,
+		};
+		this.#now = options.now ?? (() => Date.now());
+		this.#random = options.random ?? (() => Math.random());
+		this.#sleep = options.sleep ?? ((ms, signal) => delay(ms, undefined, { signal }));
+	}
+	get sessionAccount(): StoryAccount {
+		return { ...this.#session.account };
+	}
+	get hasVerifiedAccount(): boolean {
+		return this.#verifiedAccount !== null;
+	}
+	invalidateVerifiedAccount(): void {
+		this.#verifiedAccount = null;
+	}
+	#cachedAccount(maxAgeMs: number): StoryAccount | null {
+		if (maxAgeMs <= 0 || !this.#verifiedAccount) return null;
+		if (this.#now() - this.#verifiedAccount.at < maxAgeMs) return { ...this.#verifiedAccount.account };
+		return null;
+	}
+	#locale(): string {
+		return this.#session.mobile?.locale ?? this.#httpConfig.locale;
+	}
+	#country(): string {
+		return this.#session.mobile?.country ?? this.#httpConfig.country;
+	}
+	#timezoneOffsetSeconds(): number {
+		return this.#session.mobile?.timezoneOffsetSeconds ?? this.#httpConfig.timezoneOffsetSeconds;
+	}
+	async #pace(signal: AbortSignal, isWrite: boolean): Promise<void> {
+		const { minRequestGapMs, jitterMs, maxRequestsPerMinute } = this.#httpConfig;
+		const now = this.#now();
+		this.#recentRequestTimestamps = this.#recentRequestTimestamps.filter((ts) => now - ts < 60_000);
+		if (this.#recentRequestTimestamps.length >= maxRequestsPerMinute) {
+			const oldest = this.#recentRequestTimestamps[0] ?? now;
+			const windowWait = Math.max(0, 60_000 - (now - oldest) + 50);
+			if (windowWait > 0) {
+				try {
+					await this.#sleep(windowWait, signal);
+				} catch {
+					throw new StoryError("INTERRUPTED", "HTTP操作が中断されました");
+				}
+			}
+			const afterWindow = this.#now();
+			this.#recentRequestTimestamps = this.#recentRequestTimestamps.filter((ts) => afterWindow - ts < 60_000);
+		}
+		if (this.#lastRequestFinishedAt > 0 && (minRequestGapMs > 0 || jitterMs > 0)) {
+			const baseGap = isWrite ? Math.round(minRequestGapMs * 1.5) : minRequestGapMs;
+			const extra = jitterMs > 0 ? Math.floor(Math.max(0, Math.min(0.999999, this.#random())) * jitterMs) : 0;
+			const elapsed = this.#now() - this.#lastRequestFinishedAt;
+			const waitMs = baseGap + extra - elapsed;
+			if (waitMs > 0) {
+				try {
+					await this.#sleep(waitMs, signal);
+				} catch {
+					throw new StoryError("INTERRUPTED", "HTTP操作が中断されました");
+				}
+			}
+		}
+		this.#recentRequestTimestamps.push(this.#now());
 	}
 	static async open(file: string, options: ClientOptions = {}) {
 		try {
@@ -129,12 +298,27 @@ export class InstagramHttpClient {
 		}
 	}
 	async #mobileHeaders(): Promise<Record<string, string>> {
+		let mobileChanged = false;
+		const previousMobile = this.#session.mobile ? { ...this.#session.mobile } : undefined;
 		if (!this.#session.mobile) {
-			this.#session.mobile = { uuid: randomUUID(), androidId: `android-${randomBytes(8).toString("hex")}` };
+			this.#session.mobile = {
+				uuid: randomUUID(),
+				androidId: `android-${randomBytes(8).toString("hex")}`,
+				familyDeviceId: randomUUID(),
+			};
+			mobileChanged = true;
+		} else if (!this.#session.mobile.familyDeviceId) {
+			this.#session.mobile = {
+				...this.#session.mobile,
+				familyDeviceId: randomUUID(),
+			};
+			mobileChanged = true;
+		}
+		if (mobileChanged) {
 			try {
 				await this.#saveSession();
 			} catch (error) {
-				this.#session.mobile = undefined;
+				this.#session.mobile = previousMobile;
 				throw error;
 			}
 		}
@@ -146,19 +330,34 @@ export class InstagramHttpClient {
 				should_use_header_over_cookies: true,
 			}),
 		).toString("base64");
+		const locale = this.#locale();
+		const country = this.#country();
+		const timezoneOffset = String(this.#timezoneOffsetSeconds());
+		const acceptLanguage = locale === "en_US" ? "en-US" : `${locale.replace("_", "-")}, en-US;q=0.8`;
+		const mid = this.#cookie("mid");
+		const rur = this.#igURur || this.#cookie("rur");
 		return {
-			"User-Agent":
-				"Instagram 449.0.0.52.84 Android (34/14; 480dpi; 1344x2992; Google/google; Pixel 8 Pro; husky; husky; en_US; 1079242191)",
+			"User-Agent": `Instagram 449.0.0.52.84 Android (34/14; 480dpi; 1344x2992; Google/google; Pixel 8 Pro; husky; husky; ${locale}; 1079242191)`,
 			Authorization: `Bearer IGT:2:${authorization}`,
+			"Accept-Language": acceptLanguage,
 			"X-IG-App-ID": "567067343352427",
 			"IG-INTENDED-USER-ID": this.#session.account.id,
 			"IG-U-DS-USER-ID": this.#session.account.id,
 			"X-IG-Device-ID": this.#session.mobile.uuid,
 			"X-IG-Android-ID": this.#session.mobile.androidId,
+			...(this.#session.mobile.familyDeviceId ? { "X-IG-Family-Device-ID": this.#session.mobile.familyDeviceId } : {}),
 			"X-IG-Capabilities": "3brTv10=",
-			"X-IG-App-Locale": "en_US",
-			"X-IG-Device-Locale": "en_US",
-			"X-MID": this.#cookie("mid"),
+			"X-IG-Connection-Type": "WIFI",
+			"X-IG-App-Locale": locale,
+			"X-IG-Device-Locale": locale,
+			"X-IG-App-Startup-Country": country,
+			"X-IG-Timezone-Offset": timezoneOffset,
+			"X-IG-WWW-Claim": this.#wwwClaim,
+			"X-FB-HTTP-Engine": "Liger",
+			...(mid ? { "X-MID": mid } : {}),
+			...(rur ? { "IG-U-RUR": rur } : {}),
+			...(this.#igUShbid ? { "IG-U-SHBID": this.#igUShbid } : {}),
+			...(this.#igUShbts ? { "IG-U-SHBTS": this.#igUShbts } : {}),
 		};
 	}
 	async #json(
@@ -171,14 +370,15 @@ export class InstagramHttpClient {
 		mobile = false,
 	): Promise<Json> {
 		if (this.#closed || signal.aborted) throw new StoryError("INTERRUPTED", "HTTP操作が中断されました");
-		const now = Date.now() / 1000;
+		const now = this.#now() / 1000;
 		if (
 			this.#session.cookies.some(
 				(cookie) =>
 					cookie.name === "sessionid" && cookie.expires !== null && cookie.expires > 0 && cookie.expires <= now,
 			)
 		) {
-			this.#options.onSessionError?.("login_required");
+			this.#verifiedAccount = null;
+			this.#options.onSessionError?.("login_required", { reason: "session_expired" });
 			throw new StoryError("SESSION_NOT_READY", "保存済みログインの有効期限が切れています");
 		}
 		const headers = mobile
@@ -210,6 +410,7 @@ export class InstagramHttpClient {
 				body.set("jazoest", `2${sum}`);
 			}
 		}
+		await this.#pace(signal, body !== undefined);
 		try {
 			// fetchには再試行を実装しない。認証付きリダイレクトも追跡しない。
 			const response = await (this.#options.fetch ?? fetch)(`https://${host}${endpoint}`, {
@@ -220,18 +421,21 @@ export class InstagramHttpClient {
 				...(body === undefined ? {} : { body: body instanceof URLSearchParams ? body : Buffer.from(body) }),
 			});
 			if (response.status >= 300 && response.status < 400) {
-				this.#options.onSessionError?.("login_required");
+				this.#verifiedAccount = null;
+				this.#options.onSessionError?.("login_required", { reason: "redirect" });
 				throw new StoryError(
 					"SESSION_NOT_READY",
 					"Instagramのリダイレクトを拒否しました。手動でログインを確認してください",
 				);
 			}
 			if (response.status === 429) {
-				this.#options.onSessionError?.("session_not_ready");
+				this.#verifiedAccount = null;
+				this.#options.onSessionError?.("rate_limited", { reason: "http_429" });
 				throw new StoryError("SESSION_NOT_READY", "Instagramの利用制限により停止しました。自動再試行しません");
 			}
 			if ([401, 403].includes(response.status) && kind === "html") {
-				this.#options.onSessionError?.("login_required");
+				this.#verifiedAccount = null;
+				this.#options.onSessionError?.("login_required", { reason: "html_auth_rejected" });
 				throw new StoryError("SESSION_NOT_READY", "Instagramへ手動で再ログインしてください");
 			}
 			if (kind === "html") {
@@ -262,17 +466,27 @@ export class InstagramHttpClient {
 					);
 				}
 			}
-			if (data.challenge || data.message === "challenge_required" || data.message === "checkpoint_required") {
-				this.#options.onSessionError?.("challenge_required");
-				throw new StoryError("SESSION_NOT_READY", "Instagramで手動の追加認証が必要です");
+			const block = detectBlockKind(data);
+			if (block) {
+				this.#verifiedAccount = null;
+				this.#options.onSessionError?.(block.state, { reason: block.reason });
+				throw new StoryError(
+					"SESSION_NOT_READY",
+					block.state === "challenge_required"
+						? "Instagramで手動の追加認証が必要です"
+						: "Instagramの利用制限または自動化警告を検知したため停止しました。自動再試行しません",
+				);
 			}
 			if ([401, 403].includes(response.status) || data.message === "login_required") {
+				this.#verifiedAccount = null;
+				this.#options.onSessionError?.("login_required", {
+					reason: mobile ? "mobile_auth_rejected" : "web_auth_rejected",
+				});
 				if (mobile)
 					throw new StoryError(
 						"FEED_SHARE_UNAVAILABLE",
 						"モバイルAPIで保存済みセッションを利用できません。公開しません",
 					);
-				this.#options.onSessionError?.("login_required");
 				throw new StoryError("SESSION_NOT_READY", "Instagramへ手動で再ログインしてください");
 			}
 			if (
@@ -298,12 +512,40 @@ export class InstagramHttpClient {
 				signal.aborted ? "INTERRUPTED" : "CATALOG_STALE",
 				"InstagramとのHTTP通信を確認できません。自動再試行しません",
 			);
+		} finally {
+			this.#lastRequestFinishedAt = this.#now();
 		}
 	}
 	async #refreshCookies(headers: Headers) {
 		const claim = headers.get("x-ig-set-www-claim");
 		if (claim && safeValue.safeParse(claim).success) this.#wwwClaim = claim;
+		const rurHeader = headers.get("ig-set-ig-u-rur");
+		if (rurHeader && safeValue.safeParse(rurHeader).success) this.#igURur = rurHeader;
+		const shbid = headers.get("ig-set-ig-u-shbid");
+		if (shbid && safeValue.safeParse(shbid).success) this.#igUShbid = shbid;
+		const shbts = headers.get("ig-set-ig-u-shbts");
+		if (shbts && safeValue.safeParse(shbts).success) this.#igUShbts = shbts;
 		let changed = false;
+		const midHeader = headers.get("ig-set-x-mid");
+		if (midHeader && safeValue.safeParse(midHeader).success) {
+			const oldMid = this.#session.cookies.find((cookie) => cookie.name === "mid");
+			if (oldMid) {
+				if (oldMid.value !== midHeader) {
+					oldMid.value = midHeader;
+					changed = true;
+				}
+			} else {
+				this.#session.cookies.push({
+					name: "mid",
+					value: midHeader,
+					domain: ".instagram.com",
+					path: "/",
+					secure: true,
+					expires: null,
+				});
+				changed = true;
+			}
+		}
 		for (const value of headers.getSetCookie()) {
 			const parts = value.split(";");
 			const first = parts[0] ?? "";
@@ -312,11 +554,15 @@ export class InstagramHttpClient {
 			const raw = first.slice(separator + 1);
 			if (!cookieNames.has(name)) continue;
 			if (!safeValue.safeParse(raw).success) {
-				this.#options.onSessionError?.("login_required");
+				this.#verifiedAccount = null;
+				this.#options.onSessionError?.("login_required", { reason: "cookie_cleared" });
 				throw new StoryError("SESSION_NOT_READY", "認証Cookieが無効化されました");
 			}
-			if (name === "ds_user_id" && raw !== this.#session.account.id)
+			if (name === "ds_user_id" && raw !== this.#session.account.id) {
+				this.#verifiedAccount = null;
+				this.#options.onSessionError?.("session_not_ready", { reason: "account_changed" });
 				throw new StoryError("ACCOUNT_CHANGED", "認証アカウントが変わりました");
+			}
 			const old = this.#session.cookies.find((cookie) => cookie.name === name);
 			const expiresText = parts
 				.find((part) => /^\s*expires=/i.test(part))
@@ -335,7 +581,11 @@ export class InstagramHttpClient {
 		}
 		if (changed) await this.#saveSession();
 	}
-	async getMobileAccount(signal: AbortSignal): Promise<StoryAccount> {
+	async getMobileAccount(signal: AbortSignal, options: AccountVerifyOptions = {}): Promise<StoryAccount> {
+		if (!options.forceRefresh) {
+			const cached = this.#cachedAccount(options.maxAgeMs ?? this.#httpConfig.accountVerifyCacheMs);
+			if (cached) return cached;
+		}
 		const data = await this.#json(
 			"i.instagram.com",
 			"/api/v1/accounts/current_user/?edit=true",
@@ -346,8 +596,12 @@ export class InstagramHttpClient {
 			true,
 		);
 		const user = object(data.user);
-		if (numericId(user.pk) !== this.#session.account.id || user.username !== this.#session.account.username)
+		if (numericId(user.pk) !== this.#session.account.id || user.username !== this.#session.account.username) {
+			this.#verifiedAccount = null;
+			this.#options.onSessionError?.("session_not_ready", { reason: "account_changed" });
 			throw new StoryError("ACCOUNT_CHANGED", "モバイルAPIの投稿先アカウントが一致しません");
+		}
+		this.#verifiedAccount = { account: { ...this.#session.account }, at: this.#now() };
 		return { ...this.#session.account };
 	}
 	async resolveOwnStory(
@@ -568,16 +822,26 @@ export class InstagramHttpClient {
 					: null;
 		return { users, nextMaxId, hasMore: data.has_more === true || nextMaxId !== null };
 	}
-	async getAccount(signal: AbortSignal): Promise<StoryAccount> {
+	async getAccount(signal: AbortSignal, options: AccountVerifyOptions = {}): Promise<StoryAccount> {
+		if (!options.forceRefresh) {
+			const cached = this.#cachedAccount(options.maxAgeMs ?? this.#httpConfig.accountVerifyCacheMs);
+			if (cached) return cached;
+		}
+		if (this.#httpConfig.accountCheckMode === "mobile") return await this.getMobileAccount(signal, options);
 		// Web用の固定読み取りAPI。編集・保存の要求は送らない。
 		const data = await this.#json("www.instagram.com", "/api/v1/accounts/edit/web_form_data/", signal);
 		const username = object(data.form_data).username;
-		// 2026-12以降、web_form_dataからusernameが消えた。欠落時はIDとユーザー名を厳密照合するモバイルAPIへ切り替える。
-		if (username === undefined) return await this.getMobileAccount(signal);
+		// 2026-12以降、web_form_dataからusernameが消えた。web_then_mobile指定時のみモバイルAPIへ切り替える。
+		if (username === undefined) {
+			if (this.#httpConfig.accountCheckMode === "web_then_mobile") return await this.getMobileAccount(signal, options);
+			throw new StoryError("CATALOG_STALE", "Webアカウント照合の応答にユーザー名がありません");
+		}
 		if (username !== this.#session.account.username) {
-			this.#options.onSessionError?.("session_not_ready");
+			this.#verifiedAccount = null;
+			this.#options.onSessionError?.("session_not_ready", { reason: "account_changed" });
 			throw new StoryError("ACCOUNT_CHANGED", "保存した投稿先と実ログインアカウントが一致しません");
 		}
+		this.#verifiedAccount = { account: { ...this.#session.account }, at: this.#now() };
 		return { ...this.#session.account };
 	}
 	async #feedPost(shortcode: string, signal: AbortSignal): Promise<{ post: StoryFeedPost; image: string }> {
@@ -836,10 +1100,18 @@ export class InstagramHttpClient {
 			true,
 		);
 	}
-	async uploadPhoto(id: string, bytes: Uint8Array, width: number, height: number, mime: string, signal: AbortSignal) {
-		await this.#uploadPhotoEntity(`story_${id}`, id, bytes, width, height, mime, signal);
+	async uploadPhoto(
+		id: string,
+		bytes: Uint8Array,
+		width: number,
+		height: number,
+		mime: string,
+		signal: AbortSignal,
+		mobile = false,
+	) {
+		await this.#uploadPhotoEntity(`story_${id}`, id, bytes, width, height, mime, signal, mobile);
 	}
-	/** フィード用の写真アップロード。story_接頭辞を付けず、rupload_igphoto/<upload_id>へ送る。 */
+	/** フィード用の写真アップロード。story_接頭辞を付けず、rupload_igphoto/<upload_id>へモバイル経路で送る。 */
 	async uploadFeedPhoto(
 		id: string,
 		bytes: Uint8Array,
@@ -848,7 +1120,7 @@ export class InstagramHttpClient {
 		mime: string,
 		signal: AbortSignal,
 	) {
-		await this.#uploadPhotoEntity(id, id, bytes, width, height, mime, signal);
+		await this.#uploadPhotoEntity(id, id, bytes, width, height, mime, signal, true);
 	}
 	async #uploadPhotoEntity(
 		entity: string,
@@ -858,21 +1130,30 @@ export class InstagramHttpClient {
 		height: number,
 		mime: string,
 		signal: AbortSignal,
+		mobile = false,
 	) {
 		validateId(id);
-		const response = await this.#json("i.instagram.com", `/rupload_igphoto/${entity}`, signal, bytes, {
-			"Content-Type": "application/octet-stream",
-			"X-Entity-Type": mime,
-			"X-Entity-Name": entity,
-			"X-Entity-Length": String(bytes.length),
-			Offset: "0",
-			"X-Instagram-Rupload-Params": JSON.stringify({
-				upload_id: id,
-				media_type: "1",
-				upload_media_width: String(width),
-				upload_media_height: String(height),
-			}),
-		});
+		const response = await this.#json(
+			"i.instagram.com",
+			`/rupload_igphoto/${entity}`,
+			signal,
+			bytes,
+			{
+				"Content-Type": "application/octet-stream",
+				"X-Entity-Type": mime,
+				"X-Entity-Name": entity,
+				"X-Entity-Length": String(bytes.length),
+				Offset: "0",
+				"X-Instagram-Rupload-Params": JSON.stringify({
+					upload_id: id,
+					media_type: "1",
+					upload_media_width: String(width),
+					upload_media_height: String(height),
+				}),
+			},
+			"json",
+			mobile,
+		);
 		if (numericId(response.upload_id) !== id)
 			throw new StoryError("UPLOAD_FAILED", "アップロードした画像のIDが一致しません");
 	}
@@ -906,16 +1187,25 @@ export class InstagramHttpClient {
 			undefined,
 			headers,
 			"rupload-init",
+			true,
 		);
 		if (initialized.offset !== 0) throw new StoryError("UPLOAD_FAILED", "アップロード開始位置が不正です。再送しません");
-		await this.#json("i.instagram.com", `/rupload_igvideo/${entity}`, signal, bytes, {
-			...headers,
-			"Content-Type": "application/octet-stream",
-			"X-Entity-Type": "video/mp4",
-			"X-Entity-Name": entity,
-			"X-Entity-Length": String(bytes.length),
-			Offset: "0",
-		});
+		await this.#json(
+			"i.instagram.com",
+			`/rupload_igvideo/${entity}`,
+			signal,
+			bytes,
+			{
+				...headers,
+				"Content-Type": "application/octet-stream",
+				"X-Entity-Type": "video/mp4",
+				"X-Entity-Name": entity,
+				"X-Entity-Length": String(bytes.length),
+				Offset: "0",
+			},
+			"json",
+			true,
+		);
 	}
 	async publish(
 		id: string,
@@ -932,7 +1222,9 @@ export class InstagramHttpClient {
 		if (caption !== "" && !feedPost && !metadata)
 			throw new StoryError("MEDIA_INVALID", "投稿時コメントには検証済みの素材情報が必要です");
 		if (native) {
-			const current = await this.getMobileAccount(signal);
+			const current = await this.getMobileAccount(signal, {
+				maxAgeMs: Math.min(this.#httpConfig.accountVerifyCacheMs, 30_000),
+			});
 			if (current.id !== account.id || current.username !== account.username)
 				throw new StoryError("ACCOUNT_CHANGED", "モバイルAPIの公開先が一致しません");
 		}
@@ -1090,7 +1382,7 @@ export class InstagramHttpClient {
 				enable_canonical_naming: "true",
 				enable_canonical_variable_overrides: "true",
 				enable_canonical_naming_ambiguous_type_prefixing: "true",
-				locale: "en_US",
+				locale: this.#locale(),
 			}),
 			{
 				"Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
@@ -1325,7 +1617,9 @@ export class InstagramHttpClient {
 		beforePublish: () => Promise<void>,
 		signal: AbortSignal,
 	): Promise<{ noteId: string }> {
-		const current = await this.getMobileAccount(signal);
+		const current = await this.getMobileAccount(signal, {
+			maxAgeMs: Math.min(this.#httpConfig.accountVerifyCacheMs, 30_000),
+		});
 		if (current.id !== account.id || current.username !== account.username)
 			throw new StoryError("ACCOUNT_CHANGED", "ノート投稿先のアカウントが一致しません");
 		const audienceValue = input.audience === "close_friends" ? 1 : 0;
@@ -1411,7 +1705,9 @@ export class InstagramHttpClient {
 		observe?: (stage: "configure", raw: Record<string, unknown>) => void,
 	): Promise<{ mediaId: string }> {
 		validateId(uploadId);
-		const current = await this.getMobileAccount(signal);
+		const current = await this.getMobileAccount(signal, {
+			maxAgeMs: Math.min(this.#httpConfig.accountVerifyCacheMs, 30_000),
+		});
 		if (current.id !== account.id || current.username !== account.username)
 			throw new StoryError("ACCOUNT_CHANGED", "モバイルAPIの公開先が一致しません");
 		if (music) {
@@ -1433,7 +1729,7 @@ export class InstagramHttpClient {
 			_uuid: this.#session.mobile?.uuid,
 			_csrftoken: this.#cookie("csrftoken"),
 			device_id: this.#session.mobile?.androidId,
-			timezone_offset: "32400",
+			timezone_offset: String(this.#timezoneOffsetSeconds()),
 			client_timestamp: timestamp,
 			camera_session_id: randomUUID(),
 			extra: { source_width: metadata.width, source_height: metadata.height },

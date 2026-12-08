@@ -180,7 +180,10 @@ describe("InstagramHttpClient ノート通信", () => {
 			throw new Error(`Unexpected fetch: ${url}`);
 		};
 
-		const client = await InstagramHttpClient.open(sessionFile, { fetch: mockFetch });
+		const client = await InstagramHttpClient.open(sessionFile, {
+			fetch: mockFetch,
+			http: { minRequestGapMs: 0, jitterMs: 0 },
+		});
 		const controller = new AbortController();
 
 		const own = await client.getOwnNote(controller.signal);
@@ -222,6 +225,7 @@ describe("InstagramHttpClient ノート通信", () => {
 				(call) => call.url.includes("/api/v1/music/audio_global_search/") && call.url.includes("query=Search+Hit"),
 			),
 		).toBe(true);
+		expect(calls.filter((call) => call.url.includes("/api/v1/accounts/current_user/"))).toHaveLength(1);
 	});
 
 	it("曲付きノート投稿でalacorn_session_idを補完し、応答不一致時はPUBLICATION_UNKNOWNを返す", async () => {
@@ -261,7 +265,10 @@ describe("InstagramHttpClient ノート通信", () => {
 			throw new Error(`Unexpected fetch: ${url}`);
 		};
 
-		const client = await InstagramHttpClient.open(sessionFile, { fetch: mockFetch });
+		const client = await InstagramHttpClient.open(sessionFile, {
+			fetch: mockFetch,
+			http: { minRequestGapMs: 0, jitterMs: 0 },
+		});
 		const controller = new AbortController();
 		let beforeCalled = 0;
 		const input: CreateNoteInput = {
@@ -353,7 +360,10 @@ describe("NoteService / API ルート / 台帳永続化", () => {
 			throw new Error(`Unexpected fetch: ${url}`);
 		};
 
-		const httpClient = await InstagramHttpClient.open(sessionFile, { fetch: mockFetch });
+		const httpClient = await InstagramHttpClient.open(sessionFile, {
+			fetch: mockFetch,
+			http: { minRequestGapMs: 0, jitterMs: 0 },
+		});
 		const profile: RelayProfile = {
 			name: "account1",
 			state: "ready",

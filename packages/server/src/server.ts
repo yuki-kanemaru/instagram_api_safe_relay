@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { serve } from "@hono/node-server";
 import pino from "pino";
 import { AccountService } from "./accounts/service.js";
@@ -39,20 +40,27 @@ const managers = await Promise.all(
 		const profile: RelayProfile = { name: profileSettings.name, state: "starting" };
 		profiles.push(profile);
 		if (profileSettings.browser.type === "http")
-			return new HttpProfileManager(
+			return {
 				profile,
-				profileSettings.browser.sessionFile,
-				settings.stories.ffmpegPath,
-				settings.stories.feedPostSharingEnabled,
-			);
+				manager: new HttpProfileManager(
+					profile,
+					profileSettings.browser.sessionFile,
+					settings.stories.ffmpegPath,
+					settings.stories.feedPostSharingEnabled,
+					{ http: settings.http },
+				),
+			};
 		const { ProfileManager } = await import("./profile-manager.js");
-		return new ProfileManager({
-			settings: profileSettings,
+		return {
 			profile,
-			logger,
-			sessionCheckIntervalMs: settings.sessionCheckIntervalSeconds * 1_000,
-			recoveryRetryMs: settings.recoveryRetrySeconds * 1_000,
-		});
+			manager: new ProfileManager({
+				settings: profileSettings,
+				profile,
+				logger,
+				sessionCheckIntervalMs: settings.sessionCheckIntervalSeconds * 1_000,
+				recoveryRetryMs: settings.recoveryRetrySeconds * 1_000,
+			}),
+		};
 	}),
 );
 
@@ -139,7 +147,7 @@ const shutdown = async () => {
 	await stories?.close();
 	await direct?.close();
 	await storyMentions?.close();
-	await Promise.all(managers.map((manager) => manager.stop()));
+	await Promise.all(managers.map(({ manager }) => manager.stop()));
 	httpServer.close(() => process.exit(0));
 };
 process.once("SIGINT", () => void shutdown());
@@ -148,4 +156,21 @@ logger.info(
 	{ url: `http://127.0.0.1:${settings.port}`, profiles: profiles.map(({ name }) => name) },
 	"Relayを起動しました",
 );
-await Promise.all(managers.map((manager) => manager.start()));
+const selectedProfile = accounts.selectedProfileName();
+let verifiedOnlineCount = 0;
+for (const { profile, manager } of managers) {
+	if (shuttingDown) break;
+	if (manager instanceof HttpProfileManager) {
+		const verifyOnline =
+			settings.http.startupVerifyMode === "all" ||
+			(settings.http.startupVerifyMode === "selected_only" && profile.name === selectedProfile);
+		if (verifyOnline && verifiedOnlineCount > 0) {
+			const gapMs = 1_500 + Math.floor(Math.random() * 2_000);
+			await delay(gapMs);
+		}
+		await manager.start({ verifyOnline });
+		if (verifyOnline) verifiedOnlineCount += 1;
+	} else {
+		await manager.start();
+	}
+}

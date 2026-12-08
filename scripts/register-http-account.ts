@@ -24,7 +24,7 @@ export const registerHttpAccount = async (root: string, name: string, sessionNam
 		const settings = loadSettings(config);
 		if (settings.profiles.some((profile) => profile.name === name))
 			throw new Error("同じプロファイル名が登録済みです。既存設定は変更しません");
-		const client = await InstagramHttpClient.open(sessionFile);
+		const client = await InstagramHttpClient.open(sessionFile, { http: settings.http });
 		try {
 			const account = await client.getAccount(AbortSignal.timeout(30000));
 			for (const profile of settings.profiles) {

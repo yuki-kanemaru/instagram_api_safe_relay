@@ -79,17 +79,48 @@ export const settingsSchema = z
 				enabled: z.boolean().default(false),
 				stateDir: z.string().min(1).default("./follower_data"),
 				operationTimeoutMs: z.number().int().min(10_000).max(600_000).default(180_000),
-				pageDelayMs: z.number().int().min(0).max(10_000).default(1_200),
+				pageDelayMs: z.number().int().min(0).max(10_000).default(2_500),
 				maxPagesPerList: z.number().int().min(1).max(200).default(60),
-				minSyncIntervalSeconds: z.number().int().min(0).max(86_400).default(300),
+				minSyncIntervalSeconds: z.number().int().min(0).max(86_400).default(1_800),
 			})
 			.default({
 				enabled: false,
 				stateDir: "./follower_data",
 				operationTimeoutMs: 180_000,
-				pageDelayMs: 1_200,
+				pageDelayMs: 2_500,
 				maxPagesPerList: 60,
-				minSyncIntervalSeconds: 300,
+				minSyncIntervalSeconds: 1_800,
+			}),
+		http: z
+			.strictObject({
+				accountCheckMode: z.enum(["mobile", "web_then_mobile", "web"]).default("mobile"),
+				startupVerifyMode: z.enum(["selected_only", "all", "lazy"]).default("selected_only"),
+				accountVerifyCacheMs: z.number().int().min(0).max(3_600_000).default(300_000),
+				minRequestGapMs: z.number().int().min(0).max(30_000).default(1_000),
+				jitterMs: z.number().int().min(0).max(30_000).default(1_200),
+				maxRequestsPerMinute: z.number().int().min(1).max(120).default(20),
+				cooldownMinutes: z.number().int().min(1).max(1_440).default(30),
+				locale: z
+					.string()
+					.regex(/^[a-z]{2}_[A-Z]{2}$/)
+					.default("ja_JP"),
+				country: z
+					.string()
+					.regex(/^[A-Z]{2}$/)
+					.default("JP"),
+				timezoneOffsetSeconds: z.number().int().min(-43_200).max(50_400).default(32_400),
+			})
+			.default({
+				accountCheckMode: "mobile",
+				startupVerifyMode: "selected_only",
+				accountVerifyCacheMs: 300_000,
+				minRequestGapMs: 1_000,
+				jitterMs: 1_200,
+				maxRequestsPerMinute: 20,
+				cooldownMinutes: 30,
+				locale: "ja_JP",
+				country: "JP",
+				timezoneOffsetSeconds: 32_400,
 			}),
 		feedPosts: z
 			.strictObject({

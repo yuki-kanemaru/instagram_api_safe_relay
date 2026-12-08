@@ -28,6 +28,7 @@ export const createHttpStoryPublisher = async (
 	let uploadAttempted = false;
 	let publishAttempted = false;
 	let closed = false;
+	let useMobilePhotoUpload = false;
 	let uploadedMedia: StoryMedia | undefined;
 	let captionComment: { text: string; commentId: string | null } | null = null;
 	const check = () => {
@@ -38,6 +39,7 @@ export const createHttpStoryPublisher = async (
 		supportsStoryCaption: true,
 		checkStoryCaptionSession: async () => {
 			check();
+			useMobilePhotoUpload = true;
 			await client.getMobileAccount(signal);
 		},
 		resolveOwnStory: (account, audience, mediaId, after, before) =>
@@ -47,6 +49,7 @@ export const createHttpStoryPublisher = async (
 			client.commentOwnStory(mediaId, text, creationKey, beforeSend, signal),
 		checkFeedPostSession: async () => {
 			check();
+			useMobilePhotoUpload = true;
 			await client.getMobileAccount(signal);
 		},
 		getFeedPost: (shortcode) => client.getFeedPost(shortcode, signal),
@@ -79,9 +82,18 @@ export const createHttpStoryPublisher = async (
 				}
 				check();
 				await client.uploadVideo(uploadId, bytes, media.width, media.height, media.durationSeconds ?? 0, signal);
-				await client.uploadPhoto(uploadId, thumbnail, media.width, media.height, "image/jpeg", signal);
+				await client.uploadPhoto(uploadId, thumbnail, media.width, media.height, "image/jpeg", signal, true);
 				if ((media.durationSeconds ?? 0) >= 30) await delay(30000, undefined, { signal });
-			} else await client.uploadPhoto(uploadId, bytes, media.width, media.height, media.mimeType, signal);
+			} else
+				await client.uploadPhoto(
+					uploadId,
+					bytes,
+					media.width,
+					media.height,
+					media.mimeType,
+					signal,
+					useMobilePhotoUpload,
+				);
 			check();
 			uploaded = true;
 			uploadedMedia = media;

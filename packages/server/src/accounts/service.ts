@@ -34,6 +34,10 @@ export class AccountService {
 			throw new StoryError("STORAGE_UNAVAILABLE", "保存されたアカウント選択を確認できません");
 		}
 	}
+	selectedProfileName(): string | null {
+		if (this.#saved) return this.#saved.profile;
+		return this.#profiles.length === 1 ? (this.#profiles[0]?.name ?? null) : null;
+	}
 	#selected(): AccountSelection | null {
 		const profile = this.#saved
 			? this.#profiles.find((entry) => entry.name === this.#saved?.profile)

@@ -144,6 +144,9 @@ export const createApp = ({
 				profiles.map(async (profile) => ({
 					name: profile.name,
 					state: profile.state,
+					...(profile.lastError ? { lastError: profile.lastError } : {}),
+					...(profile.cooldownUntil ? { cooldownUntil: profile.cooldownUntil } : {}),
+					...(profile.onlineVerified !== undefined ? { onlineVerified: profile.onlineVerified } : {}),
 					catalog: profile.client ? await profile.client.getCatalogStatus().catch(() => ({})) : {},
 				})),
 			),

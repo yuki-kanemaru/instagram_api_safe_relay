@@ -148,7 +148,10 @@ describe("InstagramHttpClient フォロワー通信", () => {
 			throw new Error(`unexpected url: ${url}`);
 		};
 
-		const client = await InstagramHttpClient.open(sessionFile, { fetch: mockFetch });
+		const client = await InstagramHttpClient.open(sessionFile, {
+			fetch: mockFetch,
+			http: { minRequestGapMs: 0, jitterMs: 0 },
+		});
 		const adapter = await createHttpFollowers(client, new AbortController().signal);
 		try {
 			const counts = await adapter.getOwnProfileCounts();
@@ -211,7 +214,10 @@ describe("InstagramHttpClient フォロワー通信", () => {
 			throw new Error(`unexpected url: ${url}`);
 		};
 
-		const client = await InstagramHttpClient.open(sessionFile, { fetch: mockFetch });
+		const client = await InstagramHttpClient.open(sessionFile, {
+			fetch: mockFetch,
+			http: { minRequestGapMs: 0, jitterMs: 0 },
+		});
 		try {
 			const counts = await client.getOwnProfileCounts(new AbortController().signal);
 			expect(counts.followerCount).toBe(42);
@@ -221,6 +227,7 @@ describe("InstagramHttpClient フォロワー通信", () => {
 		}
 
 		const mismatchClient = await InstagramHttpClient.open(sessionFile, {
+			http: { minRequestGapMs: 0, jitterMs: 0 },
 			fetch: async (input) => {
 				const url = String(input);
 				if (url.includes("/api/v1/accounts/current_user/")) {
@@ -652,9 +659,21 @@ describe("FollowerService / HTTP API", () => {
 			enabled: false,
 			stateDir: "./follower_data",
 			operationTimeoutMs: 180_000,
-			pageDelayMs: 1_200,
+			pageDelayMs: 2_500,
 			maxPagesPerList: 60,
-			minSyncIntervalSeconds: 300,
+			minSyncIntervalSeconds: 1_800,
+		});
+		expect(parsed.http).toMatchObject({
+			accountCheckMode: "mobile",
+			startupVerifyMode: "selected_only",
+			accountVerifyCacheMs: 300_000,
+			minRequestGapMs: 1_000,
+			jitterMs: 1_200,
+			maxRequestsPerMinute: 20,
+			cooldownMinutes: 30,
+			locale: "ja_JP",
+			country: "JP",
+			timezoneOffsetSeconds: 32_400,
 		});
 		expect(() =>
 			loadSettings({
@@ -662,5 +681,94 @@ describe("FollowerService / HTTP API", () => {
 				profiles: [{ name: "account1", browser: { type: "http", sessionFile: "./private_sessions/a.json" } }],
 			}),
 		).toThrow();
+	});
+
+	it("ページング待機にジッターと5ページごとの小休止を加える", async () => {
+		const dir = await makeTempDir();
+		const store = await FollowerStore.open(dir);
+		const profile: RelayProfile = {
+			name: "account1",
+			state: "ready",
+			account: { id: "1001", username: "tester" },
+			runMediaExclusive: async (task) =>
+				task({
+					getSessionStatus: async () => ({ state: "ready" }),
+					createPublisher: async () => {
+						throw new Error("unused");
+					},
+					createHighlights: async () => {
+						throw new Error("unused");
+					},
+					createNotes: async () => {
+						throw new Error("unused");
+					},
+					createFollowers: async () => {
+						throw new Error("unused");
+					},
+				}),
+		};
+		const delays: number[] = [];
+		let followerPage = 0;
+		const service = new FollowerService({
+			settings: {
+				enabled: true,
+				stateDir: dir,
+				operationTimeoutMs: 60_000,
+				pageDelayMs: 1_000,
+				maxPagesPerList: 10,
+				minSyncIntervalSeconds: 0,
+			},
+			profiles: [profile],
+			store,
+			random: () => 0.5,
+			wait: async (ms) => {
+				delays.push(ms);
+			},
+			client: async () => ({
+				getOwnProfileCounts: async () => ({
+					account: { id: "1001", username: "tester" },
+					followerCount: 6,
+					followingCount: 1,
+				}),
+				listOwnFriendshipsPage: async (kind) => {
+					if (kind === "following") {
+						return {
+							users: [{ id: "3001", username: "f1", fullName: "f1", isPrivate: false, isVerified: false }],
+							nextMaxId: null,
+							hasMore: false,
+						};
+					}
+					followerPage += 1;
+					const hasMore = followerPage < 6;
+					return {
+						users: [
+							{
+								id: String(2000 + followerPage),
+								username: `u${followerPage}`,
+								fullName: `u${followerPage}`,
+								isPrivate: false,
+								isVerified: false,
+							},
+						],
+						nextMaxId: hasMore ? `c${followerPage}` : null,
+						hasMore,
+					};
+				},
+				close: async () => undefined,
+			}),
+		});
+		try {
+			const job = await service.startSync("account1", randomUUID(), {});
+			for (let i = 0; i < 40; i++) {
+				const current = service.getJob("account1", job.id);
+				if (current.state === "completed") break;
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			}
+			expect(service.getJob("account1", job.id).state).toBe("completed");
+			// 6ページ取得なので5回の待機。1〜4回目は 1000*(1+0.5*0.8)=1400ms、5回目(pages=5)は +4500ms = 5900ms
+			expect(delays).toEqual([1400, 1400, 1400, 1400, 5900]);
+		} finally {
+			await service.close();
+		}
 	});
 });

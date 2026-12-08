@@ -94,3 +94,20 @@ Relayで公開済みの自分の60秒動画へ、専用経路の2項目フォー
 
 
 新形式で同じ冒頭60秒の動画を親しい友達へ新規公開し、動画の長さ60秒・公開範囲besties・本人コメントを確認しました。コメントは専用一覧とストーリー一覧で、本文・本人ID・メディアID・本人コメントの印・同じコメントIDが一致しています。写真でのスマホ表示はユーザーが確認済みです。既存idol内の新しい動画IDも読み戻せましたが、登録前後の既存一覧全体の一致を確認できなかったため、ハイライト台帳はunknownを保持します。追加要求は再送しません。旧投稿と検証用写真2件は削除せず保持しています。
+
+## 自動化検知の軽減と安全運用
+
+HTTPモードでは、Instagram側の自動化検知や利用制限を誘発しないよう、`settings.json` の `http` 設定（省略時は安全な既定値が自動適用）で以下を制御します。
+
+- `accountCheckMode`（既定 `"mobile"`）：アカウント照合で `web_form_data`（Web）→ `current_user`（モバイル）の二重・混在アクセスを避け、単一経路に揃えます。
+- `startupVerifyMode`（既定 `"selected_only"`）：Relay起動時は選択中プロファイルのみオンライン照合し、他のプロファイルはローカルセッション検証（権限・必須Cookie・期限・`ds_user_id` 一致）のみ行って初回切替・利用時に照合します。複数プロファイルの同時並列アクセスを行いません。
+- `accountVerifyCacheMs`（既定 `300000` = 5分）：同一セッション内での重複照合を抑え、公開直前も30秒以内の照合結果を再利用します（セッション異常・不一致時は即無効化）。
+- `minRequestGapMs`（既定 `1000`）・`jitterMs`（既定 `1200`）・`maxRequestsPerMinute`（既定 `20`）：プロファイル単位でリクエスト間の最小間隔・ランダムジッター・1分間上限を強制します。
+- `cooldownMinutes`（既定 `30`）：`429`・`feedback_required`・`spam` 等のソフトブロック応答を検知するとプロファイルを `rate_limited` へ遷移させ、クールダウン満了まで外部通信を停止します（連続検知時は指数バックオフで最大6時間）。`challenge_required`・`sentry_block`・`automated behavior` 等は自動復帰せず手動確認が必要です。
+- `locale`（既定 `"ja_JP"`）・`country`（既定 `"JP"`）・`timezoneOffsetSeconds`（既定 `32400`）：モバイルAPIのロケール・タイムゾーンを揃えます。応答ヘッダー（`x-ig-set-www-claim`、`ig-set-ig-u-rur`、`ig-set-x-mid` 等）も追従します。
+
+運用上の注意：
+- InstagramアプリやWeb側で自動化警告が出た直後は、24〜48時間ほどRelayからの操作を控えてください。
+- 不要なRelayの再起動や、ローカル診断用スクリプト（`scripts/probe_*.py` 等）の連続実行を避けてください。
+- セッションを再移行する際は、`scripts/import-browser-session.py` で実行環境に合った User-Agent（必要に応じて `--user-agent` 指定）を保存してください。
+

@@ -158,6 +158,10 @@ def ensure_ready(profile, start=False):
         if state == "ready":
             return {"profile": profile, "state": state}
         if state not in {"starting", "recovering"} or time.monotonic() >= deadline:
+            if state == "rate_limited":
+                until = selected.get("cooldownUntil")
+                suffix = f"（解除予定: {until}）" if until else ""
+                raise RuntimeError(f"Instagramセッション: rate_limited{suffix}。利用制限または自動化警告のクールダウン中のため操作を停止しています")
             if state in {"login_required", "challenge_required"}:
                 raise RuntimeError(f"Instagramセッション: {state}。ログイン・2FA・challengeはブラウザで手動完了してください")
             raise RuntimeError(f"Instagramセッション: {state}。Relayの接続・設定とエラーコードを確認してください")
