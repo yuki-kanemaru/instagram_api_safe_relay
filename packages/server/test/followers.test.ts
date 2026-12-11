@@ -188,7 +188,7 @@ describe("InstagramHttpClient フォロワー通信", () => {
 		}
 	});
 
-	it("users/infoでカウント欠落時はweb_profile_infoへフォールバックし、ID不一致はACCOUNT_CHANGEDで拒否する", async () => {
+	it("users/infoでカウント欠落時はWebへフォールバックせずnullとし、ID不一致はACCOUNT_CHANGEDで拒否する", async () => {
 		const dir = await makeTempDir();
 		const sessionFile = await createSessionFile(dir);
 		const mockFetch: typeof fetch = async (input) => {
@@ -199,18 +199,6 @@ describe("InstagramHttpClient フォロワー通信", () => {
 			if (url.includes("/api/v1/users/1001/info/")) {
 				return jsonResponse({ status: "ok", user: { pk: "1001", username: "tester" } });
 			}
-			if (url.includes("/api/v1/users/web_profile_info/?username=tester")) {
-				return jsonResponse({
-					status: "ok",
-					data: {
-						user: {
-							id: "1001",
-							edge_followed_by: { count: 42 },
-							edge_follow: { count: 30 },
-						},
-					},
-				});
-			}
 			throw new Error(`unexpected url: ${url}`);
 		};
 
@@ -220,8 +208,8 @@ describe("InstagramHttpClient フォロワー通信", () => {
 		});
 		try {
 			const counts = await client.getOwnProfileCounts(new AbortController().signal);
-			expect(counts.followerCount).toBe(42);
-			expect(counts.followingCount).toBe(30);
+			expect(counts.followerCount).toBeNull();
+			expect(counts.followingCount).toBeNull();
 		} finally {
 			client.close();
 		}

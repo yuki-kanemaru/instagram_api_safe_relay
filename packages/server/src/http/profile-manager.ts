@@ -136,6 +136,12 @@ export class HttpProfileManager {
 			...(this.#httpSettings.timezoneOffsetSeconds !== undefined
 				? { timezoneOffsetSeconds: this.#httpSettings.timezoneOffsetSeconds }
 				: {}),
+			...(this.#httpSettings.postPublishHighlightDelayMs !== undefined
+				? { postPublishHighlightDelayMs: this.#httpSettings.postPublishHighlightDelayMs }
+				: {}),
+			...(this.#httpSettings.highlightListCacheMs !== undefined
+				? { highlightListCacheMs: this.#httpSettings.highlightListCacheMs }
+				: {}),
 		};
 		try {
 			this.#client = await this.#openClient(this.#file, {

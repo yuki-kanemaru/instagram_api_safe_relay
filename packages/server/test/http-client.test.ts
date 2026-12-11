@@ -220,35 +220,137 @@ describe("ブラウザーを使わない固定HTTP通信", () => {
 		});
 		expect(f.fetcher).toHaveBeenCalledTimes(1);
 	});
-	it("大きな数値IDを丸めず、固定クエリでハイライトを照合する", async () => {
-		const html = new Response(
-			'"LSD",[],{"token":"LSD"} "DTSGInitialData",[],{"token":"DTSG"} "IG_USER_EIMU":"1784000"',
-		);
+	it("大きな数値IDを丸めず、モバイルAPIでハイライトを照合する", async () => {
 		const f = await fixture([
 			ok({ user: { pk: "123", username: "owner" } }),
-			html,
 			new Response(
-				JSON.stringify({
-					data: {
-						highlights: {
-							edges: [{ node: { id: "highlight:17999999999999999", title: "保存先", user: { pk: "123" } } }],
-							page_info: { has_next_page: false },
-						},
-					},
-				}),
+				'{"status":"ok","tray":[{"id":"highlight:17999999999999999","title":"保存先","user":{"pk":"123"}}]}',
 			),
 			new Response(
-				'{"data":{"xdt_api__v1__feed__reels_media__connection":{"edges":[{"node":{"id":"highlight:17999999999999999","user":{"pk":123},"items":[{"pk":39999999999999999}]}}],"page_info":{"has_next_page":false}}}}',
+				'{"status":"ok","reels":{"highlight:17999999999999999":{"id":"highlight:17999999999999999","user":{"pk":123},"items":[{"pk":39999999999999999}]}}}',
+			),
+			new Response(
+				'{"status":"ok","reels_media":[{"id":"highlight:17999999999999999","user":{"pk":"123"},"items":[{"pk":"39999999999999998","user":{"pk":"123"}}]}]}',
 			),
 		]);
-		const client = await f.open();
+		const client = await f.open({ http: { postPublishHighlightDelayMs: 0 } });
 		expect((await client.listHighlights(signal())).highlights).toEqual([{ id: "17999999999999999", title: "保存先" }]);
 		expect(await client.highlightItems("17999999999999999", signal())).toEqual(["39999999999999999"]);
+		expect(await client.highlightItems("17999999999999999", signal())).toEqual(["39999999999999998"]);
 		await expect(client.highlightItems("../../other", signal())).rejects.toMatchObject({ code: "INVALID_INPUT" });
+		expect(f.fetcher.mock.calls.map((call) => String(call[0]))).toEqual([
+			"https://i.instagram.com/api/v1/accounts/current_user/?edit=true",
+			"https://i.instagram.com/api/v1/highlights/123/highlights_tray/",
+			"https://i.instagram.com/api/v1/feed/reels_media/?reel_ids=highlight%3A17999999999999999",
+			"https://i.instagram.com/api/v1/feed/reels_media/?reel_ids=highlight%3A17999999999999999",
+		]);
+	});
+	it("ハイライトの所有者・IDが一致しなければCATALOG_STALEにする", async () => {
+		const bad = [
+			{ tray: [{ id: "highlight:1", title: "a", user: { pk: "999" } }] },
+			{ tray: [{ id: "bad", title: "a", user: { pk: "123" } }] },
+			{ tray: [{ id: "highlight:1", title: 5, user: { pk: "123" } }] },
+		];
+		for (const body of bad) {
+			const f = await fixture([ok({ user: { pk: "123", username: "owner" } }), ok(body)]);
+			const client = await f.open({ http: { postPublishHighlightDelayMs: 0 } });
+			await expect(client.listHighlights(signal())).rejects.toMatchObject({ code: "CATALOG_STALE" });
+		}
+		const items = [
+			{ reels: { "highlight:1": { id: "highlight:1", user: { pk: "999" }, items: [] } } },
+			{ reels: { "highlight:2": { id: "highlight:2", user: { pk: "123" }, items: [] } } },
+			{ reels: { "highlight:1": { id: "highlight:1", user: { pk: "123" } } } },
+			{ reels: { "highlight:1": { id: "highlight:1", user: { pk: "123" }, items: [{ pk: "5", user: { pk: "9" } }] } } },
+		];
+		for (const body of items) {
+			const f = await fixture([ok(body)]);
+			const client = await f.open({ http: { postPublishHighlightDelayMs: 0 } });
+			await expect(client.highlightItems("1", signal())).rejects.toMatchObject({ code: "CATALOG_STALE" });
+		}
+	});
+	it("ハイライト一覧を短時間キャッシュし、addHighlightStory後に無効化する", async () => {
+		const tray = () => ok({ tray: [{ id: "highlight:1", title: "保存先", user: { pk: "123" } }] });
+		const f = await fixture([ok({ user: { pk: "123", username: "owner" } }), tray(), ok({}), tray()]);
+		let now = 1_000_000;
+		const client = await f.open({
+			now: () => now,
+			http: { postPublishHighlightDelayMs: 0, highlightListCacheMs: 30_000 },
+		});
+		await client.listHighlights(signal());
+		await client.listHighlights(signal());
+		expect(f.fetcher).toHaveBeenCalledTimes(2);
+		await client.addHighlightStory("1", "5", signal(), "保存先");
+		await client.listHighlights(signal());
 		expect(f.fetcher).toHaveBeenCalledTimes(4);
-		const body = f.fetcher.mock.calls[2]?.[1]?.body as URLSearchParams;
-		expect(body.get("doc_id")).toBe("26970053832668570");
-		expect(body.get("__comet_req")).toBe("7");
+		now += 31_000;
+		expect(f.fetcher.mock.calls.every((call) => String(call[0]).startsWith("https://i.instagram.com/"))).toBe(true);
+	});
+	it("応答ヘッダーをセッションファイルへ永続化し、再openで次のリクエストへ反映する", async () => {
+		const first = ok({ user: { pk: "123", username: "owner" } });
+		first.headers.set("x-ig-set-www-claim", "hmac.CLAIM");
+		first.headers.set("ig-set-ig-u-rur", "RUR,123,999:sig");
+		first.headers.set("ig-set-ig-u-shbid", "SHBID");
+		first.headers.set("ig-set-ig-u-shbts", "SHBTS");
+		const f = await fixture([first, ok({ user: { pk: "123", username: "owner" } })]);
+		const client = await f.open();
+		await client.getMobileAccount(signal());
+		const saved = JSON.parse(await fs.readFile(f.file, "utf8"));
+		expect(saved.mobile).toMatchObject({
+			wwwClaim: "hmac.CLAIM",
+			igURur: "RUR,123,999:sig",
+			igUShbid: "SHBID",
+			igUShbts: "SHBTS",
+		});
+		if (process.platform !== "win32") expect((await fs.stat(f.file)).mode & 0o777).toBe(0o600);
+		const reopened = await f.open();
+		await reopened.getMobileAccount(signal());
+		expect(f.fetcher.mock.calls[1]?.[1]?.headers).toMatchObject({
+			"X-IG-WWW-Claim": "hmac.CLAIM",
+			"IG-U-RUR": "RUR,123,999:sig",
+			"IG-U-SHBID": "SHBID",
+			"IG-U-SHBTS": "SHBTS",
+		});
+	});
+	it("publish直後のハイライト操作はpostPublishHighlightDelayMsだけ待機する", async () => {
+		const f = await fixture([
+			ok({ user: { pk: "123", username: "owner" } }),
+			ok({ media: { pk: "999", user: { pk: "123" } } }),
+			ok({ user: { pk: "123", username: "owner" } }),
+			ok({ tray: [{ id: "highlight:1", title: "a", user: { pk: "123" } }] }),
+		]);
+		let now = 5_000_000;
+		const sleeps: number[] = [];
+		const client = await f.open({
+			now: () => now,
+			sleep: async (ms) => {
+				sleeps.push(ms);
+				now += ms;
+			},
+			http: { postPublishHighlightDelayMs: 15_000, accountVerifyCacheMs: 0 },
+		});
+		await client.publish("1234567890123", account, "all", "", signal());
+		now += 4_000;
+		await client.listHighlights(signal());
+		expect(sleeps).toContain(11_000);
+	});
+	it("既定設定の主要操作でwww.instagram.comへ通信しない", async () => {
+		const f = await fixture([
+			ok({ user: { pk: "123", username: "owner" } }),
+			ok({ media: { pk: "999", user: { pk: "123" } } }),
+			ok({ tray: [{ id: "highlight:1", title: "a", user: { pk: "123" } }] }),
+			ok({ reels: { "highlight:1": { id: "highlight:1", user: { pk: "123" }, items: [{ pk: "999" }] } } }),
+			ok({}),
+			ok({ user: { pk: "123", username: "owner" } }),
+		]);
+		const client = await f.open({ sleep: async () => undefined });
+		await client.publish("1234567890123", account, "all", "", signal());
+		await client.listHighlights(signal());
+		await client.highlightItems("1", signal());
+		await client.addHighlightStory("1", "999", signal());
+		await client.getOwnProfileCounts(signal());
+		const urls = f.fetcher.mock.calls.map((call) => String(call[0]));
+		expect(urls.length).toBeGreaterThan(4);
+		expect(urls.filter((url) => url.includes("www.instagram.com"))).toEqual([]);
 	});
 	it("モバイルAPIは保存済みセッションを専用ヘッダーで送り、同じ端末IDを再利用する", async () => {
 		const f = await fixture([
@@ -859,5 +961,36 @@ describe("自動化検知対策（照合キャッシュ・ヘッダー追従・r
 		expect(sleeps[0]).toBe(1_500);
 		// 3回目は 1分間上限(2件)により 60秒窓明けまで待機
 		expect(sleeps[1]).toBeGreaterThanOrEqual(58_000);
+	});
+
+	it("highlightItemsはreelsとreels_mediaの両方が併記された正常応答を受け入れ、矛盾はCATALOG_STALEで拒否する", async () => {
+		const reel = {
+			id: "highlight:9001",
+			user: { pk: "123" },
+			items: [{ pk: "900719925474099311", user: { pk: "123" } }],
+		};
+		const f = await fixture([
+			ok({ reels: { "highlight:9001": reel }, reels_media: [reel] }),
+			ok({
+				reels: { "highlight:9001": reel },
+				reels_media: [{ ...reel, items: [{ pk: "900719925474099399", user: { pk: "123" } }] }],
+			}),
+		]);
+		const client = await f.open();
+		expect(await client.highlightItems("9001", signal())).toEqual(["900719925474099311"]);
+		await expect(client.highlightItems("9001", signal())).rejects.toMatchObject({ code: "CATALOG_STALE" });
+	});
+
+	it("x-ig-set-www-claimが0へ戻ったときは保存済みwwwClaimをセッションファイルから消去する", async () => {
+		const first = ok({ user: { pk: "123", username: "owner" } });
+		first.headers.set("x-ig-set-www-claim", "hmac.OLD_CLAIM");
+		const reset = ok({ user: { pk: "123", username: "owner" } });
+		reset.headers.set("x-ig-set-www-claim", "0");
+		const f = await fixture([first, reset]);
+		const client = await f.open({ http: { accountVerifyCacheMs: 0 } });
+		await client.getMobileAccount(signal());
+		expect(JSON.parse(await fs.readFile(f.file, "utf8")).mobile.wwwClaim).toBe("hmac.OLD_CLAIM");
+		await client.getMobileAccount(signal());
+		expect(JSON.parse(await fs.readFile(f.file, "utf8")).mobile.wwwClaim).toBeUndefined();
 	});
 });

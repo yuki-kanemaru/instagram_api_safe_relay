@@ -46,3 +46,5 @@ pnpm --filter instagram-api-safe-relay exec node --import tsx/esm scripts/highli
 ```
 
 このsmokeにはPlaywright Chromiumが必要です。外部ネットワークはモックし、実アカウントは使用しません。2026-10-08の実アカウントでは、登録済み動画の検出と再実行時の状態照会を検証しました。未登録の動画を新規保存するフローは、実アカウントでは未検証です。2026-11-11に、HTTPモードでYouTube動画の2:50〜最後（43秒）の切り出し投稿をMusicハイライトへ登録し、トレイ照会で対象IDの追加と既存60件の維持を確認しました。投稿直後の登録はWeb POST遮断で失敗し、モバイルAPI移行後の時間を置いた再試行で成功しました。
+
+HTTPモードのハイライト読み取りもi.instagram.com（`highlights_tray`・`feed/reels_media`）に統一しました。一覧は`highlightListCacheMs`（既定30秒）だけ再利用し、ストーリー公開直後は`postPublishHighlightDelayMs`（既定15秒）待ってから操作します。

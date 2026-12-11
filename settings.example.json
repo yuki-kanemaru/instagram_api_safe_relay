@@ -26,7 +26,9 @@
 		"cooldownMinutes": 30,
 		"locale": "ja_JP",
 		"country": "JP",
-		"timezoneOffsetSeconds": 32400
+		"timezoneOffsetSeconds": 32400,
+		"postPublishHighlightDelayMs": 15000,
+		"highlightListCacheMs": 30000
 	},
 	"port": 3000,
 	"logLevel": "info",

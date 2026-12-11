@@ -47,6 +47,10 @@ const sessionSchema = z.object({
 				.regex(/^[A-Z]{2}$/)
 				.optional(),
 			timezoneOffsetSeconds: z.number().int().min(-43_200).max(50_400).optional(),
+			wwwClaim: safeValue.optional(),
+			igURur: safeValue.optional(),
+			igUShbid: safeValue.optional(),
+			igUShbts: safeValue.optional(),
 		})
 		.optional(),
 	cookies: z
@@ -91,6 +95,8 @@ export type HttpClientConfig = {
 	locale?: string;
 	country?: string;
 	timezoneOffsetSeconds?: number;
+	postPublishHighlightDelayMs?: number;
+	highlightListCacheMs?: number;
 };
 
 type ResolvedHttpClientConfig = {
@@ -102,6 +108,8 @@ type ResolvedHttpClientConfig = {
 	locale: string;
 	country: string;
 	timezoneOffsetSeconds: number;
+	postPublishHighlightDelayMs: number;
+	highlightListCacheMs: number;
 };
 
 const defaultHttpConfig: ResolvedHttpClientConfig = {
@@ -113,6 +121,8 @@ const defaultHttpConfig: ResolvedHttpClientConfig = {
 	locale: "ja_JP",
 	country: "JP",
 	timezoneOffsetSeconds: 32_400,
+	postPublishHighlightDelayMs: 15_000,
+	highlightListCacheMs: 30_000,
 };
 
 export type SessionErrorState = "login_required" | "challenge_required" | "session_not_ready" | "rate_limited";
@@ -187,7 +197,8 @@ export class InstagramHttpClient {
 	#igURur = "";
 	#igUShbid = "";
 	#igUShbts = "";
-	#tokens: { lsd: string; dtsg: string; av: string } | undefined;
+	#lastPublishAt = 0;
+	#highlightList: { account: StoryAccount; highlights: Highlight[]; at: number } | null = null;
 	#verifiedAccount: { account: StoryAccount; at: number } | null = null;
 	#lastRequestFinishedAt = 0;
 	#recentRequestTimestamps: number[] = [];
@@ -204,6 +215,23 @@ export class InstagramHttpClient {
 		this.#now = options.now ?? (() => Date.now());
 		this.#random = options.random ?? (() => Math.random());
 		this.#sleep = options.sleep ?? ((ms, signal) => delay(ms, undefined, { signal }));
+		const saved = session.mobile;
+		if (saved?.wwwClaim) this.#wwwClaim = saved.wwwClaim;
+		if (saved?.igURur) this.#igURur = saved.igURur;
+		if (saved?.igUShbid) this.#igUShbid = saved.igUShbid;
+		if (saved?.igUShbts) this.#igUShbts = saved.igUShbts;
+	}
+	async #waitAfterPublish(signal: AbortSignal): Promise<void> {
+		const { postPublishHighlightDelayMs, jitterMs } = this.#httpConfig;
+		if (this.#lastPublishAt <= 0 || postPublishHighlightDelayMs <= 0) return;
+		const extra = jitterMs > 0 ? Math.floor(Math.max(0, Math.min(0.999999, this.#random())) * jitterMs) : 0;
+		const waitMs = postPublishHighlightDelayMs + extra - (this.#now() - this.#lastPublishAt);
+		if (waitMs <= 0) return;
+		try {
+			await this.#sleep(waitMs, signal);
+		} catch {
+			throw new StoryError("INTERRUPTED", "HTTP操作が中断されました");
+		}
 	}
 	get sessionAccount(): StoryAccount {
 		return { ...this.#session.account };
@@ -517,15 +545,37 @@ export class InstagramHttpClient {
 		}
 	}
 	async #refreshCookies(headers: Headers) {
-		const claim = headers.get("x-ig-set-www-claim");
-		if (claim && safeValue.safeParse(claim).success) this.#wwwClaim = claim;
-		const rurHeader = headers.get("ig-set-ig-u-rur");
-		if (rurHeader && safeValue.safeParse(rurHeader).success) this.#igURur = rurHeader;
-		const shbid = headers.get("ig-set-ig-u-shbid");
-		if (shbid && safeValue.safeParse(shbid).success) this.#igUShbid = shbid;
-		const shbts = headers.get("ig-set-ig-u-shbts");
-		if (shbts && safeValue.safeParse(shbts).success) this.#igUShbts = shbts;
 		let changed = false;
+		const claim = headers.get("x-ig-set-www-claim");
+		if (claim && safeValue.safeParse(claim).success && claim !== this.#wwwClaim) {
+			this.#wwwClaim = claim;
+			changed = true;
+		}
+		const rurHeader = headers.get("ig-set-ig-u-rur");
+		if (rurHeader && safeValue.safeParse(rurHeader).success && rurHeader !== this.#igURur) {
+			this.#igURur = rurHeader;
+			changed = true;
+		}
+		const shbid = headers.get("ig-set-ig-u-shbid");
+		if (shbid && safeValue.safeParse(shbid).success && shbid !== this.#igUShbid) {
+			this.#igUShbid = shbid;
+			changed = true;
+		}
+		const shbts = headers.get("ig-set-ig-u-shbts");
+		if (shbts && safeValue.safeParse(shbts).success && shbts !== this.#igUShbts) {
+			this.#igUShbts = shbts;
+			changed = true;
+		}
+		if (changed && this.#session.mobile) {
+			const { wwwClaim: _c, igURur: _r, igUShbid: _b, igUShbts: _t, ...baseMobile } = this.#session.mobile;
+			this.#session.mobile = {
+				...baseMobile,
+				...(this.#wwwClaim !== "0" ? { wwwClaim: this.#wwwClaim } : {}),
+				...(this.#igURur ? { igURur: this.#igURur } : {}),
+				...(this.#igUShbid ? { igUShbid: this.#igUShbid } : {}),
+				...(this.#igUShbts ? { igUShbts: this.#igUShbts } : {}),
+			};
+		}
 		const midHeader = headers.get("ig-set-x-mid");
 		if (midHeader && safeValue.safeParse(midHeader).success) {
 			const oldMid = this.#session.cookies.find((cookie) => cookie.name === "mid");
@@ -740,30 +790,8 @@ export class InstagramHttpClient {
 		if (userId === null) throw new StoryError("CATALOG_STALE", "自分のユーザーIDを確認できません");
 		const toCount = (value: unknown): number | null =>
 			typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
-		let followerCount = toCount(user.follower_count);
-		let followingCount = toCount(user.following_count);
-		if (followerCount === null && followingCount === null) {
-			// モバイル応答から両方のカウントが欠けた場合だけ、自分のユーザー名固定のWeb読み取りへフォールバックする。
-			try {
-				const webData = await this.#json(
-					"www.instagram.com",
-					`/api/v1/users/web_profile_info/?username=${encodeURIComponent(account.username)}`,
-					signal,
-				);
-				const webUser = object(object(webData.data).user);
-				if (numericId(webUser.id) === account.id) {
-					followerCount = toCount(object(webUser.edge_followed_by).count);
-					followingCount = toCount(object(webUser.edge_follow).count);
-				}
-			} catch (error) {
-				if (
-					error instanceof StoryError &&
-					(error.code === "SESSION_NOT_READY" || error.code === "ACCOUNT_CHANGED" || error.code === "INTERRUPTED")
-				)
-					throw error;
-				// Web API側の応答形式変化（CATALOG_STALE 等）はフォールバック失敗として扱い、nullのまま進める。
-			}
-		}
+		const followerCount = toCount(user.follower_count);
+		const followingCount = toCount(user.following_count);
 		return { account, followerCount, followingCount };
 	}
 	/** 自分のフォロワー/フォロー1ページ分の読み取り。セッションの本人ID以外へは送らない。 */
@@ -848,7 +876,7 @@ export class InstagramHttpClient {
 		if (!/^[A-Za-z0-9_-]{1,16}$/.test(shortcode)) throw new StoryError("INVALID_INPUT", "投稿コードが不正です");
 		const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 		const id = [...shortcode].reduce((n, c) => n * 64n + BigInt(alphabet.indexOf(c)), 0n).toString();
-		const data = await this.#json("www.instagram.com", `/api/v1/media/${id}/info/`, signal);
+		const data = await this.#json("i.instagram.com", `/api/v1/media/${id}/info/`, signal, undefined, {}, "json", true);
 		const items = Array.isArray(data.items) ? data.items : [];
 		const media = object(items[0]);
 		const user = object(media.user);
@@ -926,98 +954,30 @@ export class InstagramHttpClient {
 			throw new StoryError("MEDIA_INVALID", "元投稿の画像通信を確認できません");
 		}
 	}
-	async #webTokens(signal: AbortSignal) {
-		if (this.#tokens) return this.#tokens;
-		const { html } = await this.#json(
-			"www.instagram.com",
-			`/${this.#session.account.username}/`,
-			signal,
-			undefined,
-			{ "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate", "Sec-Fetch-Site": "none" },
-			"html",
-		);
-		if (typeof html !== "string") throw new StoryError("CATALOG_STALE", "Webの認証情報を取得できません");
-		const lsd = /"LSD",\[\],\{"token":"([^"]+)"/.exec(html)?.[1] ?? /"lsd":"([^"]+)"/.exec(html)?.[1];
-		const dtsg =
-			/"DTSGInitialData",\[\],\{"token":"([^"]+)"/.exec(html)?.[1] ?? /"dtsg":\{"token":"([^"]+)"/.exec(html)?.[1];
-		const av = /"IG_USER_EIMU":"(\d+)"/.exec(html)?.[1];
-		if (!lsd || !dtsg || !av || lsd.length > 1024 || dtsg.length > 2048)
-			throw new StoryError("CATALOG_STALE", "Webの認証形式が変わりました");
-		this.#tokens = { lsd, dtsg, av };
-		return this.#tokens;
-	}
-	async #highlightConnection(
-		kind: "tray" | "items",
-		variables: Json,
-		signal: AbortSignal,
-	): Promise<{ nodes: Json[]; next: string | null }> {
-		// gallery-dl 8770e6e9c0で更新された固定の読み取りクエリ2件だけを使用する。
-		const operation =
-			kind === "tray" ? "PolarisProfileStoryHighlightsTrayContentQuery" : "PolarisStoriesV3HighlightsPageQuery";
-		const field = kind === "tray" ? "highlights" : "xdt_api__v1__feed__reels_media__connection";
-		const docId = kind === "tray" ? "26970053832668570" : "28325328583775973";
-		const { lsd, dtsg, av } = await this.#webTokens(signal);
-		const data = await this.#json(
-			"www.instagram.com",
-			"/graphql/query",
-			signal,
-			new URLSearchParams({
-				av,
-				__d: "www",
-				__user: "0",
-				__a: "1",
-				__comet_req: "7",
-				__crn: "comet.igweb.PolarisProfilePostsTabRoute",
-				fb_dtsg: dtsg,
-				lsd,
-				jazoest: `2${Array.from(dtsg).reduce((sum, char) => sum + char.charCodeAt(0), 0)}`,
-				fb_api_caller_class: "RelayModern",
-				fb_api_req_friendly_name: operation,
-				server_timestamps: "true",
-				doc_id: docId,
-				variables: JSON.stringify(variables),
-			}),
-			{
-				"X-FB-Friendly-Name": operation,
-				"X-FB-LSD": lsd,
-				"X-Root-Field-Name": field,
-				"X-ASBD-ID": "359341",
-				"Sec-Fetch-Site": "same-origin",
-				"Sec-Fetch-Mode": "cors",
-				"Sec-Fetch-Dest": "empty",
-			},
-		);
-		const connection = object(object(data.data)[field]);
-		if (!Array.isArray(connection.edges)) throw new StoryError("CATALOG_STALE", "ハイライトの応答形式を確認できません");
-		const info = object(connection.page_info);
-		if (
-			typeof info.has_next_page !== "boolean" ||
-			(info.has_next_page && (typeof info.end_cursor !== "string" || !info.end_cursor))
-		)
-			throw new StoryError("CATALOG_STALE", "ハイライトの全件取得を確認できません");
-		return {
-			nodes: connection.edges.map((edge: unknown) => object(object(edge).node)),
-			next: info.has_next_page ? String(info.end_cursor) : null,
-		};
-	}
-	async #allHighlights(kind: "tray" | "items", variables: Json, signal: AbortSignal): Promise<Json[]> {
-		const nodes: Json[] = [];
-		const cursors = new Set<string>();
-		let after: string | null = null;
-		for (let page = 0; page < 100; page++) {
-			const result = await this.#highlightConnection(kind, { ...variables, after }, signal);
-			nodes.push(...result.nodes);
-			if (!result.next) return nodes;
-			if (cursors.has(result.next)) break;
-			cursors.add(result.next);
-			after = result.next;
-		}
-		throw new StoryError("CATALOG_STALE", "ハイライトのページングが完了しません。途中結果は返しません");
+	#invalidateHighlightList() {
+		this.#highlightList = null;
 	}
 	async listHighlights(signal: AbortSignal): Promise<{ account: StoryAccount; highlights: Highlight[] }> {
+		await this.#waitAfterPublish(signal);
+		const cacheMs = this.#httpConfig.highlightListCacheMs;
+		const cached = this.#highlightList;
+		if (cached && cacheMs > 0 && this.#now() - cached.at < cacheMs) {
+			return { account: { ...cached.account }, highlights: cached.highlights.map((item) => ({ ...item })) };
+		}
+		this.#invalidateHighlightList();
 		const account = await this.getAccount(signal);
-		const nodes = await this.#allHighlights("tray", { user_id: account.id }, signal);
-		const highlights = nodes.map((reel) => {
+		const data = await this.#json(
+			"i.instagram.com",
+			`/api/v1/highlights/${account.id}/highlights_tray/`,
+			signal,
+			undefined,
+			{},
+			"json",
+			true,
+		);
+		if (!Array.isArray(data.tray)) throw new StoryError("CATALOG_STALE", "ハイライトの応答形式を確認できません");
+		const highlights = data.tray.map((entry: unknown) => {
+			const reel = object(entry);
 			const id = typeof reel.id === "string" ? /^highlight:(\d+)$/.exec(reel.id)?.[1] : undefined;
 			if (
 				!id ||
@@ -1027,36 +987,52 @@ export class InstagramHttpClient {
 				throw new StoryError("CATALOG_STALE", "自分のハイライトを照合できません");
 			return { id, title: reel.title };
 		});
-		return { account, highlights };
+		if (cacheMs > 0) this.#highlightList = { account: { ...account }, highlights, at: this.#now() };
+		return { account, highlights: highlights.map((item) => ({ ...item })) };
 	}
 	async highlightItems(id: string, signal: AbortSignal): Promise<string[]> {
 		validateId(id);
-		const reels = await this.#allHighlights(
-			"items",
-			{
-				initial_reel_id: `highlight:${id}`,
-				reel_ids: [`highlight:${id}`],
-				first: 3,
-				last: 2,
-				__relay_internal__pv__PolarisCommunityNoteStoriesLabelEnabledrelayprovider: true,
-			},
+		await this.#waitAfterPublish(signal);
+		const key = `highlight:${id}`;
+		const data = await this.#json(
+			"i.instagram.com",
+			`/api/v1/feed/reels_media/?${new URLSearchParams({ reel_ids: key }).toString()}`,
 			signal,
+			undefined,
+			{},
+			"json",
+			true,
 		);
-		if (reels.length !== 1) throw new StoryError("CATALOG_STALE", "対象ハイライトを一意に照合できません");
-		const reel = reels[0] ?? {};
-		if (
-			reel.id !== `highlight:${id}` ||
-			numericId(object(reel.user).pk ?? object(reel.user).id) !== this.#session.account.id ||
-			!Array.isArray(reel.items)
-		)
-			throw new StoryError("CATALOG_STALE", "登録済みストーリーを照合できません");
-		return reel.items.map((item: unknown) => {
-			const media = object(item);
-			const pk = numericId(media.pk);
-			if (!pk || (media.user && numericId(object(media.user).pk ?? object(media.user).id) !== this.#session.account.id))
-				throw new StoryError("CATALOG_STALE", "登録済みメディアのIDを確認できません");
-			return pk;
-		});
+		const parseReelItems = (reel: Json): string[] => {
+			if (
+				(reel.id !== undefined && reel.id !== key) ||
+				numericId(object(reel.user).pk ?? object(reel.user).id) !== this.#session.account.id ||
+				!Array.isArray(reel.items)
+			)
+				throw new StoryError("CATALOG_STALE", "登録済みストーリーを照合できません");
+			return reel.items.map((item: unknown) => {
+				const media = object(item);
+				const pk = numericId(media.pk);
+				if (
+					!pk ||
+					(media.user && numericId(object(media.user).pk ?? object(media.user).id) !== this.#session.account.id)
+				)
+					throw new StoryError("CATALOG_STALE", "登録済みメディアのIDを確認できません");
+				return pk;
+			});
+		};
+		const reelsObject = object(data.reels);
+		const mapEntry = Object.hasOwn(reelsObject, key) ? object(reelsObject[key]) : null;
+		const listEntries = Array.isArray(data.reels_media)
+			? data.reels_media.map((value) => object(value)).filter((value) => value.id === key)
+			: [];
+		if (listEntries.length > 1 || (!mapEntry && listEntries.length === 0))
+			throw new StoryError("CATALOG_STALE", "対象ハイライトを一意に照合できません");
+		const mapItems = mapEntry ? parseReelItems(mapEntry) : null;
+		const listItems = listEntries[0] ? parseReelItems(listEntries[0]) : null;
+		if (mapItems && listItems && (mapItems.length !== listItems.length || mapItems.some((v, i) => v !== listItems[i])))
+			throw new StoryError("CATALOG_STALE", "対象ハイライトの応答内容が一致しません");
+		return mapItems ?? listItems ?? [];
 	}
 	async addHighlightStory(
 		id: string,
@@ -1066,6 +1042,8 @@ export class InstagramHttpClient {
 	): Promise<void> {
 		validateId(id);
 		validateId(mediaId);
+		await this.#waitAfterPublish(signal);
+		this.#invalidateHighlightList();
 		// Webのedit_reelはPOSTがボット判定で遮断されるため、投稿実績のあるモバイルAPIで登録する。
 		// added_media_idsはユーザーID接尾辞なしのメディアID配列（instagrapiと同じ形式）。
 		if (!this.#session.mobile) await this.#mobileHeaders();
@@ -1107,7 +1085,7 @@ export class InstagramHttpClient {
 		height: number,
 		mime: string,
 		signal: AbortSignal,
-		mobile = false,
+		mobile = true,
 	) {
 		await this.#uploadPhotoEntity(`story_${id}`, id, bytes, width, height, mime, signal, mobile);
 	}
@@ -1218,16 +1196,13 @@ export class InstagramHttpClient {
 	): Promise<{ mediaId: string; commentId: string | null }> {
 		validateId(id);
 		const video = metadata?.mimeType === "video/mp4";
-		const native = video || Boolean(feedPost) || caption !== "";
 		if (caption !== "" && !feedPost && !metadata)
 			throw new StoryError("MEDIA_INVALID", "投稿時コメントには検証済みの素材情報が必要です");
-		if (native) {
-			const current = await this.getMobileAccount(signal, {
-				maxAgeMs: Math.min(this.#httpConfig.accountVerifyCacheMs, 30_000),
-			});
-			if (current.id !== account.id || current.username !== account.username)
-				throw new StoryError("ACCOUNT_CHANGED", "モバイルAPIの公開先が一致しません");
-		}
+		const current = await this.getMobileAccount(signal, {
+			maxAgeMs: Math.min(this.#httpConfig.accountVerifyCacheMs, 30_000),
+		});
+		if (current.id !== account.id || current.username !== account.username)
+			throw new StoryError("ACCOUNT_CHANGED", "モバイルAPIの公開先が一致しません");
 		let attachment: Record<string, string> = {};
 		if (feedPost) {
 			const source = await this.getFeedPost(feedPost.shortcode, signal);
@@ -1291,16 +1266,15 @@ export class InstagramHttpClient {
 				: {}),
 		};
 		const data = await this.#json(
-			native ? "i.instagram.com" : "www.instagram.com",
-			`/api/v1/media/configure_to_story/${native && video ? "?video=1" : ""}`,
+			"i.instagram.com",
+			`/api/v1/media/configure_to_story/${video ? "?video=1" : ""}`,
 			signal,
-			native
-				? new URLSearchParams({ signed_body: `SIGNATURE.${JSON.stringify(nativeBody)}` })
-				: new URLSearchParams(body),
+			new URLSearchParams({ signed_body: `SIGNATURE.${JSON.stringify(nativeBody)}` }),
 			{},
 			"json",
-			native,
+			true,
 		);
+		this.#lastPublishAt = this.#now();
 
 		const media = object(data.media);
 		const exactId = typeof media.id === "string" ? /^(\d+)_(\d+)$/.exec(media.id) : null;

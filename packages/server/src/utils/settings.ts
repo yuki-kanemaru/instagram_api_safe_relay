@@ -109,6 +109,8 @@ export const settingsSchema = z
 					.regex(/^[A-Z]{2}$/)
 					.default("JP"),
 				timezoneOffsetSeconds: z.number().int().min(-43_200).max(50_400).default(32_400),
+				postPublishHighlightDelayMs: z.number().int().min(0).max(120_000).default(15_000),
+				highlightListCacheMs: z.number().int().min(0).max(300_000).default(30_000),
 			})
 			.default({
 				accountCheckMode: "mobile",
@@ -121,6 +123,8 @@ export const settingsSchema = z
 				locale: "ja_JP",
 				country: "JP",
 				timezoneOffsetSeconds: 32_400,
+				postPublishHighlightDelayMs: 15_000,
+				highlightListCacheMs: 30_000,
 			}),
 		feedPosts: z
 			.strictObject({

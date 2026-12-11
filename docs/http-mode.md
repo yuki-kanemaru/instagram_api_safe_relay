@@ -105,6 +105,9 @@ HTTPモードでは、Instagram側の自動化検知や利用制限を誘発し�
 - `minRequestGapMs`（既定 `1000`）・`jitterMs`（既定 `1200`）・`maxRequestsPerMinute`（既定 `20`）：プロファイル単位でリクエスト間の最小間隔・ランダムジッター・1分間上限を強制します。
 - `cooldownMinutes`（既定 `30`）：`429`・`feedback_required`・`spam` 等のソフトブロック応答を検知するとプロファイルを `rate_limited` へ遷移させ、クールダウン満了まで外部通信を停止します（連続検知時は指数バックオフで最大6時間）。`challenge_required`・`sentry_block`・`automated behavior` 等は自動復帰せず手動確認が必要です。
 - `locale`（既定 `"ja_JP"`）・`country`（既定 `"JP"`）・`timezoneOffsetSeconds`（既定 `32400`）：モバイルAPIのロケール・タイムゾーンを揃えます。応答ヘッダー（`x-ig-set-www-claim`、`ig-set-ig-u-rur`、`ig-set-x-mid` 等）も追従します。
+- `postPublishHighlightDelayMs`（既定 `15000`、0〜120000）：ストーリー公開直後のハイライト操作前に待つ最小時間（＋`jitterMs`の揺らぎ）。`0`で待機しません。
+- `highlightListCacheMs`（既定 `30000`、0〜300000）：ハイライト一覧の短期キャッシュ。アカウント不一致・エラー・登録後に破棄します。
+- HTTPモードは`www.instagram.com`へ通信せず、すべてモバイルAPI（`i.instagram.com`）を使います。ハイライト一覧は`highlights/<id>/highlights_tray/`、中身は`feed/reels_media/`で読みます。応答ヘッダー`x-ig-set-www-claim`・`ig-set-ig-u-rur`・`ig-set-ig-u-shbid`・`ig-set-ig-u-shbts`はセッションファイル（権限600）へ保存し、再起動後も引き継ぎます。
 
 運用上の注意：
 - InstagramアプリやWeb側で自動化警告が出た直後は、24〜48時間ほどRelayからの操作を控えてください。
